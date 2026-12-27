@@ -15,7 +15,7 @@ import os
 import sys
 import tempfile
 
-VERSION     = "2.1.1"
+VERSION     = "2.1.0"
 AUTHOR      = "Kaiokrr"
 AUTHOR_URL  = "https://github.com/Kaiokrr"
 PROJECT_URL = "https://github.com/Kaiokrr/DBFarmerV2"

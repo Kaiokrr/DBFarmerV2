@@ -116,9 +116,9 @@ Everything is in `config.json`.
 
 To publish a version:
 
-1. Change `VERSION` in `common.py`, for example to `2.1.2`.
+1. Change `VERSION` in `common.py`, for example to `2.1.1`.
 2. If a file in `images/` changed, run `python tests/test_units.py manifest`.
-3. Once it is on `main`, create a release on GitHub with the tag `v2.1.2`. The tag and `VERSION` must be the same number, or the update is refused.
+3. Once it is on `main`, create a release on GitHub with the tag `v2.1.1`. The tag and `VERSION` must be the same number, or the update is refused.
 
 A draft or a pre-release is not offered to users.
 </details>
