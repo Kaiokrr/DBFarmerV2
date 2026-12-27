@@ -5,15 +5,14 @@
     "loop_delay": 1.0,
     "click_delay": 0.5,
     "anti_stuck_delay": 60.0,
-    "max_tries": 15,
     "combat_timeout": 600,
+    "max_rematches": 2,
+    "search_area": "center",
     "overlay_enabled": true,
+    "pause_key": "F8",
+    "check_updates": true,
     "log_level": "INFO",
-    "skip_position": {
-        "mode": "absolute",
-        "x": 1120,
-        "y": 70
-    },
+    "skip_position": {"mode": "absolute", "x": 1120, "y": 70},
     "team_slots": [
         {"x": 845, "y": 631},
         {"x": 945, "y": 631},
@@ -21,5 +20,6 @@
         {"x": 845, "y": 731},
         {"x": 945, "y": 731},
         {"x": 1045, "y": 731}
-    ]
+    ],
+    "team_anchor": {"x": 1145, "y": 541, "image_size": [81, 29]}
 }

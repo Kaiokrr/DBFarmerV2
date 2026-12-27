@@ -1,238 +1,130 @@
-# DBFarmer v2 🐉
-**Dragon Ball Legends - Story Mode Farmer for BlueStacks 5**
+# DBFarmer
 
-Modernized fork of the original [LUXTACO](https://github.com/LUXTACO/DBFarmer) project, fully rewritten for BlueStacks 5 and the current version of the game.
+**Farms Dragon Ball Legends story mode for you, on BlueStacks 5.**
+Made by [Kaiokrr](https://github.com/Kaiokrr).
 
----
+It opens the story, skips cutscenes, starts battles, picks the team, collects rewards and moves on to the next level. If something unexpected happens, it looks at the screen and finds its way back.
 
-## ✨ What's new vs the original
+<img src="docs/overlay.png" alt="DBFarmer overlay during a battle" width="360">
 
-- ✅ Compatible with **BlueStacks 5**
-- ✅ **OpenCV** template matching (more reliable detection)
-- ✅ Automatic handling of **cinematic levels** (story slides without combat)
-- ✅ Intelligent level type detection (combat or cinematic)
-- ✅ **Play Demo** checkbox verification before each battle
-- ✅ **Multiple TAP** handling after combat (level up, objectives)
-- ✅ **Defeat detection** with automatic Rematch
-- ✅ **Smart Recovery** — detects current screen and resumes from the right point
-- ✅ **In-combat detection** via AUTO ON button
-- ✅ **QuitBattle** support during recovery
-- ✅ Real-time **overlay** with stats and logs (draggable)
-- ✅ **Anti-stuck** background thread with automatic recovery
-- ✅ Team slots configured via **absolute coordinates** in `config.json`
-- ✅ Built-in **image capture tool** (`capture.py`) with "Done & Launch bot" button
-- ✅ Per-session logs in `logs/` folder
+## Install
 
----
+1. Install [Python](https://www.python.org/downloads/) 3.8 or newer. Tick **Add python.exe to PATH** on the first screen.
+2. [Download the latest release](https://github.com/Kaiokrr/DBFarmerV2/releases/latest) and extract **the whole folder**. Avoid Documents and Desktop: Windows ransomware protection can block programs there.
+3. Double-click `start.bat` and choose **1**.
 
-## ⚡ Quick Install
+## Run
 
-Double-click `start.bat` → choice **1** (install dependencies)
+1. Open BlueStacks 5 and the game, in English. Set up your team once in the game.
+2. In `start.bat`, choose **3**.
 
-Or manually:
-```
-pip install pyautogui opencv-python pillow numpy pygetwindow
-```
+You can start from any screen. The button images included in `images/` are resized to your screen automatically, so there is usually nothing to capture.
 
----
+| To | Do this |
+|---|---|
+| Pause or resume | Press **F8**, or click Pause in the overlay |
+| Take the mouse back immediately | Push it into the top-left corner of the screen: the bot pauses |
+| Stop | Click Stop in the overlay |
+| Make the overlay smaller | Click – |
+| Look for an update | Click **Check for updates** in the overlay or the capture tool, or choose **4** in `start.bat` |
 
-## 📸 Step 1: Capture button images
+The bot uses your real mouse, so the computer is busy while it runs. Keep the BlueStacks window visible.
 
-Run `start.bat` → choice **2**, or:
-```
-python capture.py
-```
+## Session summary
 
-A GUI will open. For each button:
-1. Select it in the list
-2. Click **"Capture (Select zone)"**
-3. The window hides → draw a rectangle around the button in the game
-4. The zone is saved automatically ✓
+When you click Stop, the overlay shows what the session did: story stages done, battles won, cutscenes, stages per hour, average battle time and defeats. The console and the log get the same summary.
 
-Click **"Done & Launch bot"** when finished — it will start the bot automatically.
+<img src="docs/summary.png" alt="Session summary of DBFarmer" width="360">
 
-### Buttons to capture:
+It also tells you **how many Chrono Crystals you earned**. Start the bot from the game's home screen, where it reads the counter. After Stop, click **Count crystals**: it goes back to the home screen and compares. It skips the current cutscene if there is one, and never leaves a battle. If it cannot read a number for sure, it shows you both pictures instead of guessing.
 
-| Image | Description |
-|-------|-------------|
-| `story.png` | "Story" button on the home screen |
-| `continue.png` | "Continue" button (resume progress) |
-| `yes.png` | "Yes" / confirmation button |
-| `no.png` | "No" button |
-| `demo.png` | **"Play Demo" unchecked** (empty checkbox) ✅ already included |
-| `demo_checked.png` | **"Play Demo" checked** (yellow checkmark) ✅ already included |
-| `startbattle.png` | "Start Battle" button |
-| `legendspointer.png` | Any element visible on team selection screen (e.g. "Details" button) — used as signal that the screen is ready |
-| `ready.png` | "Ready" button |
-| `finishedpointer.png` | End of battle indicator |
-| `tap.png` | "Tap to continue" arrow after battle (centered bottom) |
-| `tap2.png` | TAP icon variant (bottom right corner) |
-| `okbattle.png` | "OK" button on results screen |
-| `skip.png` | "Skip" button on cinematic levels |
-| `storyslide.png` | Story slide indicator (dialogue box, narrative background) |
-| `rematch.png` | "Rematch" button — only visible on defeat screen |
-| `quitbattle.png` | "Quit Battle" button — appears after pressing back during combat |
-| `incombat.png` | **AUTO ON** button — visible only during active combat (top left) |
-| `back.png` | In-game back button (used for recovery) |
-| `home.png` | In-game home button (used for recovery) |
-| `mission.png` | The stage/level to select |
+## Updates
 
-> **Note**: `demo.png` and `demo_checked.png` are already included — no need to recapture them.
+When it starts, the bot looks for a newer [release](https://github.com/Kaiokrr/DBFarmerV2/releases) and shows what is new. **Update now** installs it and restarts the program. **Not now** starts farming as usual, and so does no answer after 30 seconds. Nothing is ever installed without your click.
 
-> **Tip**: Capture images with BlueStacks in **fullscreen** mode for best results.
+Your settings, the images you captured and your logs are kept. The replaced files are saved in `backup/`. If an update fails, everything is put back as it was.
 
----
+## If a button is not recognised
 
-## ⚙️ Step 2: Configure positions
+Choose **2** in `start.bat` to open the capture tool.
 
-### Skip button
-The Skip button is clicked using fixed coordinates. Measure its position once:
+<img src="docs/capture.png" alt="DBFarmer capture tool" width="760">
 
-```python
-import pyautogui, time
-time.sleep(3)
-print(pyautogui.position())
-```
-Hover over the Skip button within 3 seconds, then update `config.json`:
-```json
-"skip_position": {
-    "mode": "absolute",
-    "x": 1120,
-    "y": 70
-}
-```
+- **Test on screen** tells you whether the bot sees a button, and how well.
+- **Capture** freezes the screen: drag a box around the button.
+- **Team slots** and **Skip button**, at the end of the list, record where to click. Use them only if the bot clicks next to the right place.
 
-### Team slots
-Character slots are clicked using absolute coordinates defined in `config.json`:
-```json
-"team_slots": [
-    {"x": 845, "y": 631},
-    {"x": 945, "y": 631},
-    {"x": 1045, "y": 631},
-    {"x": 845, "y": 731},
-    {"x": 945, "y": 731},
-    {"x": 1045, "y": 731}
-]
-```
-If the bot clicks the wrong slots, adjust these values to match your screen. Row 1 = slots 1–3, Row 2 = slots 4–6.
+## Settings
 
----
+Everything is in `config.json`.
 
-## 🤖 Step 3: Run the bot
+| Setting | Default | What it does |
+|---|---|---|
+| `window_name` | `BlueStacks App Player` | Title of the BlueStacks window |
+| `confidence` | `0.75` | How sure the bot must be before it clicks, from 0.5 to 0.95 |
+| `click_delay` | `0.5` | Pause after each click, in seconds. Raise it on a slow computer |
+| `loop_delay` | `1.0` | Time between two looks at the screen during a battle, in seconds |
+| `anti_stuck_delay` | `60` | Seconds without any movement in a battle before the bot steps in. `0` turns it off |
+| `combat_timeout` | `600` | Longest battle, in seconds |
+| `max_rematches` | `2` | Rematches after a defeat before leaving the results screen |
+| `search_area` | `center` | `center` looks only at the game in the middle of the window, `full` looks everywhere |
+| `overlay_enabled` | `true` | Shows the overlay |
+| `pause_key` | `F8` | Pause key, from `F1` to `F12` |
+| `check_updates` | `true` | Looks for an update when the program starts |
+| `log_level` | `INFO` | `DEBUG` prints every detection in the console |
+| `skip_position`, `team_slots`, `team_anchor` | | Click positions on a 1920x1080 scale. The capture tool writes them for you |
 
-```
-python main.py
-```
-or `start.bat` → choice **3**.
+## Problems
 
-Before launching:
-- ✅ BlueStacks 5 is open in **fullscreen**
-- ✅ The game is on the **home screen**
-- ✅ Your team is already configured in the game
+**The overlay says "Waiting for BlueStacks".** Open BlueStacks. If it is open, copy the exact title of its window into `window_name`.
 
-**CTRL+C** to stop cleanly.  
-**Mouse to top-left corner** = emergency stop (pyautogui failsafe).
+**The bot keeps going back to the home screen.** Open the game on the screen where it gets stuck, then use **Test all images** in the capture tool. Capture again any button that is visible but not found.
 
----
+**It clicks beside the characters.** Capture tool, Team slots, Measure on screen.
 
-## 🔄 How it works
+**Something else.** [Open an issue](https://github.com/Kaiokrr/DBFarmerV2/issues) and attach the latest file from `logs/`. When the bot is stuck it also saves a picture named `stuck_….png` there, which helps a lot. Both stay on your computer unless you send them.
 
-### Startup sequence (once)
-```
-Home → Story → Continue
-```
+## What is new in 2.1
 
-### Main loop
-The bot detects the type of each level automatically:
+- Recognises buttons at any size: 1440p, 4K, ultrawide and windowed.
+- No longer confuses Yes, OK and Ready, nor No, Quit and Rematch.
+- Ignores buttons hidden behind a popup.
+- Checks that each click worked, and clicks again if the game missed it.
+- Notices a frozen battle after 60 seconds instead of 10 minutes.
+- Moving the mouse to the corner now really pauses the bot.
+- Shows a summary after each session, with the Chrono Crystals you earned.
+- Offers new versions when it starts, and installs them in one click.
+- New overlay with Pause, Stop and F8, and a new capture tool that tests your images.
+- Starts from any screen, survives a minimized or restarted BlueStacks, and no longer crashes when Windows blocks the `logs` folder.
 
-**COMBAT level**:
-```
-Verify Play Demo unchecked → Start Battle
-→ Team selection (6 slots) → Ready
-→ [auto battle]
-→ FinishedPointer detected
-→ TAP(s) if any → OK → TAP(s) if any → OK
-→ Yes (replay) → [next level]
-```
+<details>
+<summary>For developers</summary>
 
-**CINEMATIC level**:
-```
-Skip → Yes (confirm)
-```
+| File | Role |
+|---|---|
+| `main.py` | Entry point |
+| `bot.py` | Farming logic |
+| `vision.py` | Window, screenshots, button recognition, movement |
+| `ui.py` | Theme and overlay |
+| `capture.py` | Capture tool |
+| `common.py` | Settings, logs, list of buttons |
+| `digits.py` | Reads the crystal counter. `digits.npz` is its model, made by `tools/train_digits.py` |
+| `updater.py` | Updates from the GitHub releases |
+| `menu.py` | Menu opened by `start.bat` |
 
-### Smart Recovery
-When something goes wrong, the bot detects the current screen and resumes from the right point:
+`python tests/test_units.py` runs the quick checks. `python tests/test_bot.py` plays the whole bot against a pretend game drawn with the real button images, on several screen sizes and with missed clicks, defeats and freezes. `python tests/test_update.py` checks the updates.
 
-| Screen detected | Action |
-|----------------|--------|
-| AUTO ON visible | Still in combat → wait for FinishedPointer |
-| OkBattleButton | Resume from results screen |
-| ReadyButton | Go back → re-select team → full combat |
-| StartBattleButton | Resume full combat sequence |
-| SkipButton / StorySlide | Resume cinematic |
-| TapArrow | Flush TAPs and continue |
-| YesButton | Click and continue |
-| StoryButton | Re-run setup |
-| Nothing recognized | Full recovery: Back → Home → Escape |
+To publish a version:
 
-### Anti-stuck
-Running as a background thread every 60 seconds:
-- TAP detected → clicks immediately
-- Screen frozen (no pixel diff) → clicks highest priority button
-- Unrecognized screen → requests recovery
-- Paused during combat and results screen to avoid false positives
+1. Change `VERSION` in `common.py`, for example to `2.1.1`.
+2. If a file in `images/` changed, run `python tests/test_units.py manifest`.
+3. Once it is on `main`, create a release on GitHub with the tag `v2.1.1`. The tag and `VERSION` must be the same number, or the update is refused.
 
----
+A draft or a pre-release is not offered to users.
+</details>
 
-## ⚙️ Configuration (config.json)
+## Credits
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `window_name` | `BlueStacks App Player` | BlueStacks window title |
-| `confidence` | `0.75` | OpenCV detection threshold (0.5–0.95) |
-| `click_delay` | `0.5` | Delay after each click (sec) |
-| `loop_delay` | `1.0` | Delay between each check (sec) |
-| `anti_stuck_delay` | `60.0` | Anti-stuck check interval (sec) |
-| `combat_timeout` | `600` | Max combat duration before recovery (sec) |
-| `overlay_enabled` | `true` | Show overlay window |
-| `skip_position` | `x:1120, y:70` | Absolute coordinates of the Skip button |
-| `team_slots` | 6 positions | Absolute coordinates for each character slot |
+DBFarmer 2 is made and maintained by **[Kaiokrr](https://github.com/Kaiokrr)**. It started as a fork of [DBFarmer](https://github.com/LUXTACO/DBFarmer) by **LUXTACO** and has been rewritten for BlueStacks 5. Distributed under the [Apache 2.0 license](LICENSE).
 
----
-
-## ❓ Common issues
-
-**"BlueStacks window not found"**  
-→ Make sure BlueStacks 5 is open. Check `window_name` in `config.json` matches your window title exactly.
-
-**Bot clicks wrong character slots**  
-→ Adjust the `team_slots` coordinates in `config.json` to match your screen layout.
-
-**Skip doesn't click in the right place**  
-→ Measure the exact coordinates of the Skip button and update `skip_position` in `config.json`.
-
-**Detection too sensitive / not sensitive enough**  
-→ Adjust `confidence` in `config.json` (higher = stricter, lower = more lenient).
-
-**Bot detects Play Demo as checked when it's not**  
-→ Recapture `demo.png` and `demo_checked.png` making sure to include the full checkbox + "Play Demo" text.
-
-**Bot keeps recovering for no reason**  
-→ Lower `confidence` slightly or recapture the image that is causing false negatives.
-
----
-
-## 📦 Dependencies
-
-- Python 3.8+
-- pyautogui
-- opencv-python
-- pillow
-- numpy
-- pygetwindow
-
----
-
-## 🙏 Credits
-
-Based on [DBFarmer](https://github.com/LUXTACO/DBFarmer) by **LUXTACO**.
+Not affiliated with Bandai Namco. Automation can go against a game's terms of service: use it at your own risk.

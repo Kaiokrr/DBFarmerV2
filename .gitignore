@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+logs/
+config.json.broken
+.venv/
+backup/
+*.new

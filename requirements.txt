@@ -1,0 +1,6 @@
+opencv-python>=4.6
+numpy
+pillow
+mss>=6.1
+pyautogui
+pygetwindow
