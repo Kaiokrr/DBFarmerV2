@@ -45,6 +45,7 @@ DEFAULT_CONFIG = {
     "search_area": "center",
     "overlay_enabled": True,
     "pause_key": "F8",
+    "check_updates": True,
     "log_level": "INFO",
     "skip_position": {"mode": "absolute", "x": 1120, "y": 70},
     "team_slots": [
@@ -143,7 +144,7 @@ def _prune(folder: str, pattern: str, keep: int):
             pass
 
 
-def setup_logging(console_level: str = "INFO") -> str | None:
+def setup_logging(console_level: str = "INFO", to_file: bool = True) -> str | None:
     """Detailed log to a file, readable log to the console. Returns the log file path."""
     logger.setLevel(logging.DEBUG)
     logger.propagate = False
@@ -160,6 +161,8 @@ def setup_logging(console_level: str = "INFO") -> str | None:
     console.setLevel(getattr(logging, str(console_level).upper(), logging.INFO))
     console.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
     logger.addHandler(console)
+    if not to_file:
+        return None
 
     folder = _writable_log_dir()
     if folder is None:

@@ -3,3 +3,5 @@ __pycache__/
 logs/
 config.json.broken
 .venv/
+backup/
+*.new

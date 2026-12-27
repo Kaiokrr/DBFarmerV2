@@ -25,6 +25,7 @@ except (ImportError, NotImplementedError) as e:
     sys.exit("\n  DBFarmer runs on Windows only.\n")
 
 import common
+import updater
 
 
 def banner(config: dict, log_path):
@@ -43,7 +44,7 @@ def banner(config: dict, log_path):
 
 def main():
     common.enable_dpi_awareness()
-    common.setup_logging()
+    common.setup_logging(to_file=False)
     config = common.load_config()
     log_path = common.setup_logging(config["log_level"])
     banner(config, log_path)
@@ -53,12 +54,22 @@ def main():
     if config["overlay_enabled"]:
         try:
             from ui import Overlay
-            overlay = Overlay(lambda: Farmer(config), config["pause_key"])
+            overlay = Overlay(lambda: Farmer(config), config["pause_key"], config["check_updates"])
         except Exception as e:      # no Tk on this Python: the bot itself does not need it
             common.logger.warning(f"The overlay cannot open ({e}). Running without it, Ctrl+C to stop.")
         else:
             overlay.run()
+            if overlay.updated:
+                sys.exit(updater.restart("main.py"))
             return
+
+    if config["check_updates"]:
+        try:
+            release = updater.check()
+            if release:
+                common.logger.info(f"Version {release.version} is available: choose 4 in start.bat to install it")
+        except updater.UpdateError:
+            pass
 
     import threading
     farmer = Farmer(config)

@@ -23,8 +23,9 @@ import json
 import os
 
 import common
+import updater
 from common import AUTHOR, BUTTONS, CONFIG_PATH, DEFAULT_CONFIG, PROJECT_URL, REF_H, REF_W
-from ui import (EDGE, GREEN, INK, LINE, MUTED, ORANGE, PANEL, PICKED, TEXT, WELL, Theme, app_icon, bolt_image,
+from ui import (Background, EDGE, GREEN, INK, LINE, MUTED, ORANGE, PANEL, PICKED, TEXT, WELL, Theme, app_icon, bolt_image,
                 button, link)
 from vision import (Detector, Frame, GameWindow, ScreenGrabber, clip, game_area, load_meta, read_image,
                     save_meta, write_image)
@@ -160,11 +161,13 @@ class CaptureApp:
         self.detector = Detector(self.folder, self.config["confidence"])
         self.results = {}            # key -> (score, reason) of the last test
         self.selected = next(iter(BUTTONS))
-        self.launch = False
+        self.launch = self.updated = False
+        self.release = None
         self.picture = None
 
         self.root = root = tk.Tk()
         self.t = Theme(root)
+        self.work = Background(root)
         root.title("DBFarmer capture tool")
         root.configure(bg=INK)
         self._icon = app_icon()
@@ -194,6 +197,7 @@ class CaptureApp:
         foot.pack_propagate(False)
         tk.Label(foot, text=f"Made by {AUTHOR}", fg=MUTED, bg=PANEL, font=t.body(13)).pack(side="left", padx=(t.px(20), t.px(12)))
         link(foot, t, PROJECT_URL.replace("https://", ""), PROJECT_URL, 13).pack(side="left")
+        self.update_button = button(foot, t, "Check for updates", self._update_clicked, "flat", 14, side="left", padx=t.px(6))
         button(foot, t, "Launch the bot", self._launch, "go", side="right", padx=(t.px(10), t.px(20)))
         button(foot, t, "Test all images", self._test_all, "line", side="right")
 
@@ -550,6 +554,42 @@ class CaptureApp:
         self.results.clear()
         self._test(list(BUTTONS))
 
+    # ── Updates ────────────────────────────────────────────────
+
+    def _update_clicked(self):
+        if self.release:
+            return self._propose()
+        self.update_button.config(text="Checking…", state="disabled")
+        self.work.run(lambda say: updater.check(), self._checked)
+
+    def _checked(self, release, error, quiet: bool = False):
+        self.release = release
+        if release:
+            self.update_button.config(text=f"Update to {release.version}", state="normal", fg=ORANGE, activeforeground=ORANGE)
+            if not quiet:
+                self._propose()
+        elif not quiet:
+            self.update_button.config(text="No connection" if error else "Up to date", state="normal")
+            self.root.after(4000, lambda: self.release or self.update_button.config(text="Check for updates"))
+
+    def _propose(self):
+        notes = "\n".join(self.release.notes[:8])
+        if not messagebox.askyesno("DBFarmer", f"Version {self.release.version} is available. You have {common.VERSION}.\n\n"
+                                               f"{notes}\n\nYour settings and your own images are kept. Update now?"):
+            return
+        self.update_button.config(state="disabled", disabledforeground=MUTED)
+        self.work.run(lambda say: updater.update(self.release, say), self._installed,
+                      lambda text: self.update_button.config(text=text))
+
+    def _installed(self, kept, error):
+        if error is None:
+            self.updated = True
+            self.root.destroy()
+            return
+        reason = str(error) if isinstance(error, updater.UpdateError) else "Unexpected error, see the log"
+        messagebox.showerror("DBFarmer", f"{reason}.\n\nNothing was changed.")
+        self.update_button.config(text=f"Update to {self.release.version}", state="normal")
+
     # ── Other actions ──────────────────────────────────────────
 
     def _remove(self):
@@ -582,10 +622,14 @@ class CaptureApp:
         self.root.destroy()
 
     def run(self):
+        if self.config["check_updates"] and not updater.just_updated_from():
+            self.work.run(lambda say: updater.check(), lambda release, error: self._checked(release, error, quiet=True))
         try:
             self.root.mainloop()
         except KeyboardInterrupt:
             pass
+        if self.updated:
+            sys.exit(updater.restart("capture.py"))
         if self.launch:
             # Waits for the bot: two programs must not share the console of start.bat
             sys.exit(subprocess.call([sys.executable, os.path.join(common.APP_DIR, "main.py")]))

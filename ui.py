@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
@@ -18,6 +20,7 @@ import webbrowser
 from PIL import Image, ImageDraw, ImageTk
 
 from bot import STEPS, fmt_time
+import updater
 from common import AUTHOR, AUTHOR_URL, VERSION
 
 logger = logging.getLogger("DBFarmer")
@@ -139,6 +142,42 @@ def shorten(text: str, font, width: int) -> str:
 
 
 # ─────────────────────────────────────────────────────────────
+#  BACKGROUND WORK
+# ─────────────────────────────────────────────────────────────
+
+class Background:
+    """Runs slow work (network, files) in a thread and gives the result back to Tk."""
+
+    def __init__(self, root: tk.Misc):
+        self._root, self._queue = root, queue.Queue()
+        self._poll()
+
+    def run(self, work, done, progress=None):
+        """work(say) runs in a thread, then done(result, error) and progress(text) run in Tk."""
+        def job():
+            try:
+                result, error = work(lambda text: progress and self._queue.put((progress, (text,)))), None
+            except Exception as e:
+                if not isinstance(e, updater.UpdateError):
+                    logger.exception("Update error")
+                result, error = None, e
+            self._queue.put((done, (result, error)))
+        threading.Thread(target=job, daemon=True).start()
+
+    def _poll(self):
+        while True:
+            try:
+                call, values = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                call(*values)
+            except tk.TclError:
+                return                      # the window is closing
+        self._root.after(80, self._poll)
+
+
+# ─────────────────────────────────────────────────────────────
 #  PAUSE KEY  (works while BlueStacks has the focus)
 # ─────────────────────────────────────────────────────────────
 
@@ -168,9 +207,21 @@ class Overlay:
 
     WIDTH, HEIGHT = 360, 540
     LINES = 8
+    CHECK_FOR  = 6       # seconds the bot waits for GitHub before it starts
+    ANSWER_FOR = 30      # seconds to answer before it starts without updating
 
-    def __init__(self, make_bot, pause_key: str = "F8"):
+    # Shown until the bot starts
+    IDLE = {"state": "starting", "title": "Starting", "detail": "", "step": None, "battles": 0, "cutscenes": 0,
+            "recoveries": 0, "per_hour": None, "in_step": 0, "active": 0, "events": []}
+
+    def __init__(self, make_bot, pause_key: str = "F8", check_updates: bool = True):
         self._make_bot = make_bot
+        self._check_updates = check_updates
+        self._release = None            # newer version found on GitHub
+        self._checking = self._offering = self._paused_for_offer = False
+        self._deadline = None           # when to start without an answer
+        self._farm_after = True         # False when the user had stopped the bot before updating
+        self.updated = False            # True: main.py restarts the new version
         self.bot = self._thread = None
         self._closing = False
         self.hotkey = HotKey(pause_key)
@@ -187,7 +238,9 @@ class Overlay:
 
         self.full = tk.Frame(root, bg=INK)
         self.mini = tk.Frame(root, bg=PANEL)
+        self.work = Background(root)
         self._build_full()
+        self._build_offer()
         self._build_mini()
         self._compact = False
         self._layout()
@@ -213,6 +266,9 @@ class Overlay:
         for text, action in (("×", self.close), ("–", self.toggle_compact)):
             b = button(bar, t, text, action, "flat", 17, side="right", fill="y")
             b.config(padx=t.px(9), pady=0)
+        self.update_button = button(bar, t, "", self._update_clicked, "flat", side="right", fill="y")
+        self.update_button.config(font=t.body(12), pady=0, padx=t.px(6))
+        self._label_update()
         for w in (bar, mark, name, ver):
             self._draggable(w)
 
@@ -289,6 +345,38 @@ class Overlay:
         for w in (f, words, self.mini_title, self.mini_count, self.mini_dot):
             self._draggable(w)
 
+    def _build_offer(self):
+        """The update page. It covers everything between the title bar and the footer."""
+        t = self.t
+        pad = t.px(16)
+        f = self.offer = tk.Frame(self.full, bg=INK)
+        self.offer_title = tk.Label(f, fg=TEXT, bg=INK, font=t.head(23), anchor="w")
+        self.offer_title.pack(fill="x", padx=pad, pady=(t.px(16), 0))
+        self.offer_text = tk.Label(f, fg=MUTED, bg=INK, font=t.body(13), anchor="w", justify="left", wraplength=t.px(328))
+        self.offer_text.pack(fill="x", padx=pad, pady=(t.px(2), t.px(12)))
+        tk.Frame(f, bg=LINE, height=1).pack(fill="x", padx=pad)
+
+        actions = tk.Frame(f, bg=INK)
+        actions.pack(side="bottom", fill="x", padx=pad, pady=(0, t.px(12)))
+        actions.columnconfigure(0, weight=1, uniform="a")
+        actions.columnconfigure(1, weight=1, uniform="a")
+        actions.rowconfigure(0, minsize=t.px(42))
+        self.yes_button = button(actions, t, "Update now", self._accept, "main")
+        self.yes_button.box.grid(row=0, column=0, sticky="nsew", padx=(0, t.px(8)))
+        self.later_button = button(actions, t, "Not now", self._decline, "line")
+        self.later_button.box.grid(row=0, column=1, sticky="nsew")
+        for b in (self.yes_button, self.later_button):
+            b.config(disabledforeground=MUTED)
+        self.offer_note = tk.Label(f, fg=MUTED, bg=INK, font=t.body(12), anchor="w", justify="left", wraplength=t.px(328))
+        self.offer_note.pack(side="bottom", fill="x", padx=pad, pady=(t.px(8), t.px(10)))
+        self.offer_link = tk.Label(f, text="Read the notes on GitHub", fg=LINK, bg=INK, font=t.body(12, bold=True),
+                                   cursor="hand2", anchor="w")
+        self.offer_link.bind("<Button-1>", self._read_notes)
+        self.offer_link.pack(side="bottom", anchor="w", padx=pad)
+        self.offer_lines = tk.Frame(f, bg=INK)
+        self.offer_lines.pack_propagate(False)
+        self.offer_lines.pack(fill="both", expand=True, padx=pad, pady=(t.px(10), 0))
+
     def _draggable(self, widget):
         def press(e):
             self._grab = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())
@@ -314,6 +402,122 @@ class Overlay:
         self.bot = self._make_bot()
         self._thread = threading.Thread(target=self.bot.run, name="bot", daemon=True)
         self._thread.start()
+
+    # ── Updates ────────────────────────────────────────────────
+
+    def _label_update(self, text: str = None, again_in: float = None):
+        """Text of the button in the title bar. again_in: seconds before the normal text comes back."""
+        found = self._release is not None
+        color = ORANGE if found else MUTED
+        normal = f"Update to {self._release.version}" if found else "Check for updates"
+        self.update_button.config(text=text or normal, fg=color, activeforeground=color)
+        if again_in:
+            self.root.after(int(again_in * 1000), self._label_update)
+
+    def _look_for_update(self, at_start: bool):
+        if self._checking:
+            return
+        self._checking = True
+        self._label_update("Checking…")
+        self.work.run(lambda say: updater.check(), lambda release, error: self._checked(release, error, at_start))
+
+    def _checked(self, release, error, at_start: bool):
+        self._checking = False
+        if self._closing:
+            return
+        waiting = at_start and self.bot is None     # the user or the time limit may have started the bot
+        self._release = release or self._release
+        if release and (waiting or not at_start):
+            self._label_update()
+            self._show_offer()
+            return
+        if release:                         # the bot is already working: do not interrupt it
+            self._label_update()
+            self.bot.event(f"Version {release.version} is available")
+        elif at_start:
+            self._label_update()
+        else:
+            self._label_update("No connection" if error else "Up to date", again_in=4)
+        if waiting:
+            self.start()
+
+    def _update_clicked(self):
+        if self._offering:
+            return
+        if self._release:
+            self._show_offer()
+        else:
+            self._look_for_update(at_start=False)
+
+    def _show_offer(self):
+        release, t = self._release, self.t
+        if self._compact:
+            self.toggle_compact()
+        self._offering = True
+        if self.bot and not self._finished() and not self.bot.is_paused:
+            self.bot.pause("Paused for the update")
+            self._paused_for_offer = True
+        if self.bot is None:
+            self._deadline = time.monotonic() + self.ANSWER_FOR
+        self.offer_title.config(text=f"Version {release.version} is available")
+        self.offer_text.config(text=f"You have version {VERSION}. Your settings and your own images are kept.")
+        for old in self.offer_lines.winfo_children():
+            old.destroy()
+        for line in release.notes[:12]:             # what does not fit is on GitHub
+            tk.Label(self.offer_lines, text=line, fg=TEXT, bg=INK, font=t.body(13), anchor="w", justify="left",
+                     wraplength=t.px(326), padx=0, pady=0).pack(fill="x", pady=(0, t.px(5)))
+        self.offer_note.config(text="")
+        self._offer_buttons(True)
+        self.offer.place(x=0, y=t.px(40), relwidth=1, relheight=1, height=-t.px(40 + 34))
+        self.offer.lift()
+
+    def _read_notes(self, _event):
+        self._deadline = None           # reading: do not start farming under the user's hands
+        self.offer_note.config(text="")
+        webbrowser.open(self._release.url)
+
+    def _offer_buttons(self, on: bool, yes: str = "Update now", later: str = "Not now"):
+        for b, text in ((self.yes_button, yes), (self.later_button, later)):
+            b.config(text=text, state="normal" if on else "disabled")
+        self.yes_button.config(bg=ORANGE if on else LINE)
+        self.yes_button.box.config(bg=ORANGE if on else LINE)
+
+    def _decline(self):
+        self._offering, self._deadline = False, None
+        self.offer.place_forget()
+        if self.bot is None and self._farm_after:
+            self.start()
+        elif self.bot and self._paused_for_offer:
+            self.bot.resume()
+        self._paused_for_offer = False
+
+    def _accept(self):
+        self._deadline = None
+        self._offer_buttons(False, yes="Updating…")
+        self._farm_after = self._farm_after if self.bot is None else not self._finished()
+        self.offer_note.config(text="Stopping the bot", fg=MUTED)
+        if self.bot:
+            self.bot.stop()
+        self._install_when_stopped()
+
+    def _install_when_stopped(self):
+        if self.bot and not self._finished():
+            self.root.after(100, self._install_when_stopped)
+            return
+        release = self._release
+        self.work.run(lambda say: updater.update(release, say), self._installed,
+                      lambda text: self.offer_note.config(text=text))
+
+    def _installed(self, kept, error):
+        if error is None:
+            self.updated = True
+            self.root.destroy()
+            return
+        reason = str(error) if isinstance(error, updater.UpdateError) else "Unexpected error, see the log"
+        self.offer_note.config(text=f"{reason}. Nothing was changed.", fg=RED)
+        self._offer_buttons(True, yes="Try again", later="Continue")
+        self._idle = dict(self.IDLE, title="Stopped", state="stopped")
+        self.bot, self._paused_for_offer = None, False      # "Continue" starts a fresh bot
 
     def _finished(self) -> bool:
         return self.bot is None or not self._thread.is_alive()
@@ -345,10 +549,14 @@ class Overlay:
         self.root.after(40, self._poll_key)
 
     def refresh(self):
-        if not self.bot:
-            return
-        d, t = self.bot.snapshot(), self.t
-        finished = self._finished()
+        if self._deadline is not None:
+            left = self._deadline - time.monotonic()
+            if left <= 0:
+                self._decline()
+            else:
+                self.offer_note.config(text=f"Without an answer, farming starts in {left:.0f} s.", fg=MUTED)
+        d, t = self.bot.snapshot() if self.bot else self._idle, self.t
+        finished = self.bot is not None and self._finished()
         state = "stopped" if finished else d["state"]
         paused = state == "paused"
 
@@ -372,10 +580,10 @@ class Overlay:
             label.config(text="–" if d[key] is None else str(d[key]))
 
         key = f" ({self.hotkey.name})" if self.hotkey.name else ""
-        words = "Start again" if finished else ("Resume" if paused else "Pause") + key
+        words = "Start now" if not self.bot else "Start again" if finished else ("Resume" if paused else "Pause") + key
         self.main_button.config(text=words)
-        self.mini_button.config(text="Start" if finished else "Resume" if paused else "Pause")
-        self.stop_button.config(text="Close" if finished else "Stop")
+        self.mini_button.config(text="Start" if finished or not self.bot else "Resume" if paused else "Pause")
+        self.stop_button.config(text="Close" if finished or not self.bot else "Stop")
         self.mini_title.config(text=shorten(d["title"], t.head(16), t.px(160)))
         self.mini_count.config(text=f"{d['battles']} battles, {d['cutscenes']} cutscenes")
 
@@ -393,8 +601,22 @@ class Overlay:
             logger.exception("Overlay error")
         self.root.after(150, self._tick)
 
+    def _start_anyway(self):
+        """GitHub is slow to answer: farm now, the update can wait."""
+        if self.bot is None and not self._offering and not self._closing:
+            self.start()
+
     def run(self):
-        self.start()
+        self._idle = dict(self.IDLE, title="Checking for updates", detail="The bot starts right after")
+        before = updater.just_updated_from()
+        if before:
+            self.start()
+            self.bot.event(f"Updated from {before} to {VERSION}")
+        elif self._check_updates:
+            self._look_for_update(at_start=True)
+            self.root.after(self.CHECK_FOR * 1000, self._start_anyway)
+        else:
+            self.start()
         self._tick()
         self._poll_key()
         try:

@@ -26,8 +26,15 @@ You can start from any screen. The button images included in `images/` are resiz
 | Take the mouse back immediately | Push it into the top-left corner of the screen: the bot pauses |
 | Stop | Click Stop in the overlay |
 | Make the overlay smaller | Click – |
+| Look for an update | Click **Check for updates** in the overlay or the capture tool, or choose **4** in `start.bat` |
 
 The bot uses your real mouse, so the computer is busy while it runs. Keep the BlueStacks window visible.
+
+## Updates
+
+When it starts, the bot looks for a newer [release](https://github.com/Kaiokrr/DBFarmerV2/releases) and shows what is new. **Update now** installs it and restarts the program. **Not now** starts farming as usual, and so does no answer after 30 seconds. Nothing is ever installed without your click.
+
+Your settings, the images you captured and your logs are kept. The replaced files are saved in `backup/`. If an update fails, everything is put back as it was.
 
 ## If a button is not recognised
 
@@ -55,6 +62,7 @@ Everything is in `config.json`.
 | `search_area` | `center` | `center` looks only at the game in the middle of the window, `full` looks everywhere |
 | `overlay_enabled` | `true` | Shows the overlay |
 | `pause_key` | `F8` | Pause key, from `F1` to `F12` |
+| `check_updates` | `true` | Looks for an update when the program starts |
 | `log_level` | `INFO` | `DEBUG` prints every detection in the console |
 | `skip_position`, `team_slots`, `team_anchor` | | Click positions on a 1920x1080 scale. The capture tool writes them for you |
 
@@ -76,6 +84,7 @@ Everything is in `config.json`.
 - Checks that each click worked, and clicks again if the game missed it.
 - Notices a frozen battle after 60 seconds instead of 10 minutes.
 - Moving the mouse to the corner now really pauses the bot.
+- Offers new versions when it starts, and installs them in one click.
 - New overlay with Pause, Stop and F8, and a new capture tool that tests your images.
 - Starts from any screen, survives a minimized or restarted BlueStacks, and no longer crashes when Windows blocks the `logs` folder.
 
@@ -90,8 +99,18 @@ Everything is in `config.json`.
 | `ui.py` | Theme and overlay |
 | `capture.py` | Capture tool |
 | `common.py` | Settings, logs, list of buttons |
+| `updater.py` | Updates from the GitHub releases |
+| `menu.py` | Menu opened by `start.bat` |
 
-`python tests/test_units.py` runs the quick checks. `python tests/test_bot.py` plays the whole bot against a pretend game drawn with the real button images, on several screen sizes and with missed clicks, defeats and freezes.
+`python tests/test_units.py` runs the quick checks. `python tests/test_bot.py` plays the whole bot against a pretend game drawn with the real button images, on several screen sizes and with missed clicks, defeats and freezes. `python tests/test_update.py` checks the updates.
+
+To publish a version:
+
+1. Change `VERSION` in `common.py`, for example to `2.1.1`.
+2. If a file in `images/` changed, run `python tests/test_units.py manifest`.
+3. Once it is on `main`, create a release on GitHub with the tag `v2.1.1`. The tag and `VERSION` must be the same number, or the update is refused.
+
+A draft or a pre-release is not offered to users.
 </details>
 
 ## Credits

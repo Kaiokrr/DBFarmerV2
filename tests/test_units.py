@@ -1,5 +1,7 @@
 """Small checks that need no screen.   python tests/test_units.py"""
 
+import glob
+import hashlib
 import json
 import logging
 import os
@@ -67,7 +69,27 @@ def test_lookalikes():
                 assert seen == ([] if hidden else [shown]), (shown, dim, seen)
 
 
+def shipped_images():
+    return {os.path.basename(p): hashlib.sha256(open(p, "rb").read()).hexdigest()
+            for p in sorted(glob.glob(os.path.join(APP_DIR, "images", "*.png")))}
+
+
+SHIPPED = os.path.join(APP_DIR, "images", "shipped.json")
+
+
+def test_files_that_go_together():
+    """The updater relies on these two to know what the user changed."""
+    with open(SHIPPED, encoding="utf-8") as f:
+        assert json.load(f) == shipped_images(), "images changed: run  python tests/test_units.py manifest"
+    with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as f:
+        assert json.load(f) == DEFAULT_CONFIG, "config.json and DEFAULT_CONFIG in common.py must be the same"
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["manifest"]:
+        with open(SHIPPED, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(shipped_images(), f, indent=2)
+            f.write("\n")
     for name, test in list(globals().items()):
         if name.startswith("test_"):
             test()

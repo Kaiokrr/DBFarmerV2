@@ -10,6 +10,7 @@
     "search_area": "center",
     "overlay_enabled": true,
     "pause_key": "F8",
+    "check_updates": true,
     "log_level": "INFO",
     "skip_position": {"mode": "absolute", "x": 1120, "y": 70},
     "team_slots": [
