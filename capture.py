@@ -1,375 +1,597 @@
 """
-DBFarmer v2 - Reference Image Capture Tool
-Run this script BEFORE main.py to capture all game buttons.
+DBFarmer - capture tool: records the buttons of your game, checks that the bot sees them,
+and measures the click positions.
+https://github.com/Kaiokrr/DBFarmerV2
 
-Usage: python capture.py
+Run: python capture.py
 """
 
-import os
+import subprocess
 import sys
-import time
-import tkinter as tk
-from tkinter import messagebox
-import pyautogui
-import cv2
-import numpy as np
-from PIL import Image, ImageTk
 
-IMAGE_FOLDER = "images"
+try:
+    import cv2
+    import mss                  # noqa: F401
+    import numpy                # noqa: F401
+    import tkinter as tk
+    from tkinter import messagebox
+    from PIL import Image, ImageTk
+except ImportError as e:
+    sys.exit(f"\n  A library is missing ({e.name or e}).\n  Run start.bat, option 1 (Install), then try again.\n")
 
-# List of all buttons to capture with descriptions
-BUTTONS_TO_CAPTURE = [
-    # ── INITIAL SETUP ──────────────────────────────────────────
-    ("story",           "StoryButton",       "The 'Story' button on the game home screen"),
-    ("continue",        "ContinueButton",    "The 'Continue' button to resume your progress"),
-    ("yes",             "YesButton",         "The 'Yes' / 'OK' confirmation button"),
-    ("no",              "NoButton",          "The 'No' button (to avoid / ignore)"),
-    ("demo",            "DemoCheckmark",     "'Play Demo' UNCHECKED (empty checkbox + Play Demo text) — capture full zone"),
-    ("demo_checked",    "DemoChecked",       "'Play Demo' CHECKED yellow (checkmark + Play Demo text) — capture full zone"),
-    ("startbattle",     "StartBattleButton", "The 'Start Battle' button"),
-    ("legendspointer",  "LegendsPointer",    "Any element visible on team selection screen (e.g. 'Details' button)"),
-    ("ready",           "ReadyButton",       "The 'Ready' button before combat"),
-    ("finishedpointer", "FinishedPointer",   "End of combat indicator (victory text or icon)"),
-    ("tap",             "TapArrow",          "'Tap to continue' arrow after combat (centered at bottom)"),
-    ("tap2",            "TapArrow2",         "TAP icon variant (bottom right corner of screen)"),
-    ("okbattle",        "OkBattleButton",    "The 'OK' button on the results screen"),
-    ("skip",            "SkipButton",        "The 'Skip' button to skip a cinematic"),
-    ("storyslide",      "StorySlide",        "Story slide indicator (dialogue box, narrative background...)"),
-    ("rematch",         "RematchButton",     "'Rematch' button — only visible on defeat screen (next to OK)"),
-    ("quitbattle",      "QuitBattleButton",  "'Quit Battle' button — appears after pressing back during combat"),
-    ("incombat",        "InCombatIndicator", "AUTO ON button — visible only during active combat (top left)"),
-    ("back",            "BackButton",        "In-game back button (used for recovery when stuck)"),
-    ("home",            "HomeButton",        "In-game home button (used for recovery when stuck)"),
-    ("mission",         "MissionObject",     "The stage/level to select in the list"),
-]
+import json
+import os
 
-os.makedirs(IMAGE_FOLDER, exist_ok=True)
+import common
+from common import AUTHOR, BUTTONS, CONFIG_PATH, DEFAULT_CONFIG, PROJECT_URL, REF_H, REF_W
+from ui import (EDGE, GREEN, INK, LINE, MUTED, ORANGE, PANEL, PICKED, TEXT, WELL, Theme, app_icon, bolt_image,
+                button, link)
+from vision import (Detector, Frame, GameWindow, ScreenGrabber, clip, game_area, load_meta, read_image,
+                    save_meta, write_image)
 
+POSITIONS = {
+    "slots": ("Team slots", "The six characters the bot selects before a battle. Open the team screen, then click them "
+                            "in order: first row, then second row."),
+    "skip":  ("Skip button", "Where the bot clicks to skip a cutscene when it does not recognise the button. "
+                             "Open a cutscene, then click on Skip."),
+}
+
+
+def percent(score: float) -> str:
+    return f"{int(score * 100)}%"        # rounded down: 74.6% must not look like the 75% it misses
+
+
+def to_photo(bgr, max_w: int, max_h: int, grow: float = 1.6):
+    h, w = bgr.shape[:2]
+    k = min(max_w / w, max_h / h, grow)
+    size = (max(1, round(w * k)), max(1, round(h * k)))
+    out = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+    return ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB)))
+
+
+# ─────────────────────────────────────────────────────────────
+#  PICKING ON A FROZEN SCREEN
+# ─────────────────────────────────────────────────────────────
+
+class Picker:
+    """
+    Shows a still picture of the screen, darkened, to select an area or click points on it.
+    The picture is taken first: nothing moves, and the saved image is never tinted.
+    """
+
+    def __init__(self, app, shot, monitor, text: str, done, points: int = 0):
+        self.t, self.shot, self.done, self.points = app.t, shot, done, points
+        self.start, self.clicked = None, []
+
+        self.win = win = tk.Toplevel(app.root)
+        win.overrideredirect(True)
+        win.geometry(f"{monitor.width}x{monitor.height}+{monitor.left}+{monitor.top}")
+        win.attributes("-topmost", True)
+
+        rgb = cv2.cvtColor(shot, cv2.COLOR_BGR2RGB)
+        self.bright = Image.fromarray(rgb)
+        shade = 1.0 if points else 0.45
+        self.photo = ImageTk.PhotoImage(Image.fromarray((rgb * shade).astype("uint8")))
+        self.canvas = c = tk.Canvas(win, cursor="crosshair", highlightthickness=0, bg=INK)
+        c.pack(fill="both", expand=True)
+        c.create_image(0, 0, anchor="nw", image=self.photo)
+
+        self.message = c.create_text(monitor.width // 2, self.t.px(34), text=text, fill=TEXT, font=self.t.head(18))
+        x0, y0, x1, y1 = c.bbox(self.message)
+        self.plate = c.create_rectangle(x0 - self.t.px(18), y0 - self.t.px(10), x1 + self.t.px(18), y1 + self.t.px(10),
+                                        fill=PANEL, outline=EDGE)
+        c.tag_raise(self.message)
+        self.box = self.zone = self.size = None
+
+        c.bind("<ButtonPress-1>", self._press)
+        c.bind("<B1-Motion>", self._drag)
+        c.bind("<ButtonRelease-1>", self._release)
+        for w in (win, c):
+            w.bind("<Escape>", lambda e: self._end(None))
+            w.bind("<Button-3>", lambda e: self._end(None))
+        win.update()
+        win.focus_force()
+        c.focus_set()
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+
+    def _press(self, e):
+        if self.points:
+            self.clicked.append((e.x, e.y))
+            r = self.t.px(13)
+            self.canvas.create_oval(e.x - r, e.y - r, e.x + r, e.y + r, fill=ORANGE, outline=INK, width=2)
+            self.canvas.create_text(e.x, e.y, text=str(len(self.clicked)), fill=INK, font=self.t.head(15))
+            if len(self.clicked) == self.points:
+                self.win.after(250, self._end, self.clicked)
+            return
+        self.start = (e.x, e.y)
+
+    def _area(self, e):
+        h, w = self.shot.shape[:2]
+        xs = sorted((max(0, min(w, self.start[0])), max(0, min(w, e.x))))
+        ys = sorted((max(0, min(h, self.start[1])), max(0, min(h, e.y))))
+        return xs[0], ys[0], xs[1], ys[1]
+
+    def _drag(self, e):
+        if self.points or not self.start:
+            return
+        x0, y0, x1, y1 = self._area(e)
+        for item in (self.box, self.zone, self.size):
+            if item:
+                self.canvas.delete(item)
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            return
+        self.lit = ImageTk.PhotoImage(self.bright.crop((x0, y0, x1, y1)))
+        self.zone = self.canvas.create_image(x0, y0, anchor="nw", image=self.lit)
+        self.box = self.canvas.create_rectangle(x0 - 1, y0 - 1, x1, y1, outline=ORANGE, width=2)
+        self.size = self.canvas.create_text(x0, y1 + self.t.px(8), anchor="nw", fill=TEXT, font=self.t.body(13, True),
+                                            text=f"{x1 - x0} × {y1 - y0}")
+
+    def _release(self, e):
+        if self.points or not self.start:
+            return
+        area = self._area(e)
+        self.start = None
+        if area[2] - area[0] < 8 or area[3] - area[1] < 8:
+            return                       # a slip of the mouse: let the user try again
+        self._end(area)
+
+    def _end(self, result):
+        self.win.destroy()
+        self.done(result if not self.points or (result and len(result) == self.points) else None)
+
+
+# ─────────────────────────────────────────────────────────────
+#  MAIN WINDOW
+# ─────────────────────────────────────────────────────────────
 
 class CaptureApp:
 
+    WIDTH, HEIGHT = 1000, 680
+
     def __init__(self):
-        self.root = tk.Tk()
-        self.root.title("DBFarmer v2 - Capture Tool")
-        self.root.geometry("700x600")
-        self.root.configure(bg="#1a1a2e")
-        self.root.resizable(True, True)
+        self.config = common.load_config()
+        self.folder = common.image_folder(self.config)
+        os.makedirs(self.folder, exist_ok=True)
+        self.window  = GameWindow(self.config["window_name"])
+        self.grabber = ScreenGrabber()
+        self.detector = Detector(self.folder, self.config["confidence"])
+        self.results = {}            # key -> (score, reason) of the last test
+        self.selected = next(iter(BUTTONS))
+        self.launch = False
+        self.picture = None
 
-        self.captured = {}
-        for fname, key, _ in BUTTONS_TO_CAPTURE:
-            path = os.path.join(IMAGE_FOLDER, fname + ".png")
-            if os.path.exists(path):
-                self.captured[fname] = True
+        self.root = root = tk.Tk()
+        self.t = Theme(root)
+        root.title("DBFarmer capture tool")
+        root.configure(bg=INK)
+        self._icon = app_icon()
+        root.iconphoto(True, self._icon)
+        w = min(self.t.px(self.WIDTH), root.winfo_screenwidth() - 40)
+        h = min(self.t.px(self.HEIGHT), root.winfo_screenheight() - 100)
+        root.geometry(f"{w}x{h}+{(root.winfo_screenwidth() - w) // 2}+{max(0, (root.winfo_screenheight() - h) // 2 - 30)}")
+        root.minsize(self.t.px(820), self.t.px(520))
+        self._build()
+        self._select(next((k for k in BUTTONS if k in self.detector.missing), self.selected))
 
-        self._build_ui()
+    # ── Building ───────────────────────────────────────────────
 
-    def _build_ui(self):
-        tk.Label(self.root, text="⚡ DBFarmer v2 - Image Capture",
-                 fg="#b060ff", bg="#1a1a2e",
-                 font=("Consolas", 14, "bold")).pack(pady=10)
+    def _build(self):
+        t, root = self.t, self.root
+        bar = tk.Frame(root, bg=PANEL, height=t.px(60))
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        self._bolt = bolt_image(t.px(22), PANEL)
+        tk.Label(bar, image=self._bolt, bg=PANEL).pack(side="left", padx=(t.px(20), t.px(10)))
+        tk.Label(bar, text="DBFarmer capture tool", fg=TEXT, bg=PANEL, font=t.head(20)).pack(side="left")
+        self.progress = tk.Label(bar, fg=MUTED, bg=PANEL, font=t.body(14))
+        self.progress.pack(side="right", padx=t.px(20))
 
-        tk.Label(self.root,
-                 text="Click 'Capture' then select the zone on your screen\n"
-                      "Already captured images are shown in green ✓",
-                 fg="#aaaaaa", bg="#1a1a2e",
-                 font=("Consolas", 9)).pack()
+        foot = tk.Frame(root, bg=PANEL, height=t.px(64))
+        foot.pack(side="bottom", fill="x")
+        foot.pack_propagate(False)
+        tk.Label(foot, text=f"Made by {AUTHOR}", fg=MUTED, bg=PANEL, font=t.body(13)).pack(side="left", padx=(t.px(20), t.px(12)))
+        link(foot, t, PROJECT_URL.replace("https://", ""), PROJECT_URL, 13).pack(side="left")
+        button(foot, t, "Launch the bot", self._launch, "go", side="right", padx=(t.px(10), t.px(20)))
+        button(foot, t, "Test all images", self._test_all, "line", side="right")
 
-        list_frame = tk.Frame(self.root, bg="#1a1a2e")
-        list_frame.pack(fill="both", expand=True, padx=10, pady=5)
+        side = tk.Frame(root, bg=INK, width=t.px(330))
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        tk.Frame(root, bg=LINE, width=1).pack(side="left", fill="y")
+        self._build_list(side)
 
-        scrollbar = tk.Scrollbar(list_frame)
-        scrollbar.pack(side="right", fill="y")
+        self.pane = tk.Frame(root, bg=INK)
+        self.pane.pack(side="left", fill="both", expand=True, padx=t.px(28), pady=t.px(22))
+        self._build_pane()
 
-        self.listbox = tk.Listbox(list_frame,
-                                   yscrollcommand=scrollbar.set,
-                                   bg="#0d0d1a", fg="#dddddd",
-                                   font=("Consolas", 10),
-                                   selectbackground="#4020aa",
-                                   height=15)
-        self.listbox.pack(fill="both", expand=True)
-        scrollbar.config(command=self.listbox.yview)
+    def _build_list(self, side):
+        t = self.t
+        self.scroll = canvas = tk.Canvas(side, bg=INK, highlightthickness=0, takefocus=1)
+        rail = tk.Scrollbar(side, command=canvas.yview, bg=LINE, troughcolor=INK, activebackground=EDGE,
+                            relief="flat", bd=0, elementborderwidth=0, highlightthickness=0, width=t.px(10))
+        rail.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        canvas.config(yscrollcommand=rail.set)
+        inner = tk.Frame(canvas, bg=INK)
+        window = canvas.create_window(0, 0, anchor="nw", window=inner)
+        inner.bind("<Configure>", lambda e: canvas.config(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(window, width=e.width))
 
-        self._refresh_list()
+        self.rows, group = {}, None
+        items = [(key, spec[1], spec[2]) for key, spec in BUTTONS.items()]
+        items += [(key, spec[0], "Click positions") for key, spec in POSITIONS.items()]
+        for key, label, section in items:
+            if section != group:
+                group = section
+                tk.Label(inner, text=section, fg=MUTED, bg=INK, font=t.body(12, True), anchor="w").pack(
+                    fill="x", padx=t.px(20), pady=(t.px(12), t.px(3)))
+            row = tk.Frame(inner, bg=INK, cursor="hand2")
+            row.pack(fill="x")
+            name = tk.Label(row, text=label, fg=TEXT, bg=INK, font=t.body(14), anchor="w")
+            name.pack(side="left", padx=(t.px(20), 0), pady=t.px(4))
+            state = tk.Label(row, bg=INK, font=t.body(13), anchor="e")
+            state.pack(side="right", padx=(0, t.px(16)))
+            self.rows[key] = (row, name, state)
+            for w in (row, name, state):
+                w.bind("<Button-1>", lambda e, k=key: (canvas.focus_set(), self._select(k)))
+        tk.Frame(inner, bg=INK, height=t.px(14)).pack()
 
-        self.info_var = tk.StringVar(value="Select a button from the list")
-        tk.Label(self.root, textvariable=self.info_var,
-                 fg="#ffcc00", bg="#1a1a2e",
-                 font=("Consolas", 9), wraplength=650).pack(pady=5)
+        def wheel(e):
+            canvas.yview_scroll(-1 if e.delta > 0 or e.num == 4 else 1, "units")
+        canvas.config(yscrollincrement=t.px(30))
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.root.bind(event, wheel)
+        self.root.bind("<Up>", lambda e: self._step(-1))
+        self.root.bind("<Down>", lambda e: self._step(1))
 
-        btn_frame = tk.Frame(self.root, bg="#1a1a2e")
-        btn_frame.pack(pady=10)
+    def _build_pane(self):
+        t, p = self.t, self.pane
+        self.name = tk.Label(p, fg=TEXT, bg=INK, font=t.head(26), anchor="w")
+        self.name.pack(fill="x")
+        self.about = tk.Label(p, fg=MUTED, bg=INK, font=t.body(14), anchor="nw", justify="left")
+        self.about.pack(fill="x", pady=(t.px(2), t.px(14)))
+        p.bind("<Configure>", lambda e: self.about.config(wraplength=max(200, e.width - 4)))
 
-        tk.Button(btn_frame, text="📸 Capture (Select zone)",
-                  command=self.capture_selection,
-                  bg="#4020aa", fg="white",
-                  font=("Consolas", 10, "bold"),
-                  padx=15, pady=8,
-                  relief="flat", cursor="hand2").pack(side="left", padx=5)
+        self.actions = tk.Frame(p, bg=INK)
+        self.actions.pack(side="bottom", fill="x")
+        self.verdict = tk.Frame(p, bg=INK)
+        self.verdict.pack(side="bottom", fill="x", pady=t.px(16))
+        self.score = tk.Label(self.verdict, bg=INK, font=t.head(30))
+        self.words = words = tk.Frame(self.verdict, bg=INK)
+        words.pack(side="left", fill="x", expand=True)
+        self.says = tk.Label(words, fg=TEXT, bg=INK, font=t.body(14, True), anchor="w")
+        self.says.pack(fill="x")
+        self.hint = tk.Label(words, fg=MUTED, bg=INK, font=t.body(13), anchor="w", justify="left")
+        self.hint.pack(fill="x")
+        words.bind("<Configure>", lambda e: self.hint.config(wraplength=max(200, e.width - 4)))
+        tk.Frame(p, bg=LINE, height=1).pack(side="bottom", fill="x")
+        facts = tk.Frame(p, bg=INK)
+        facts.pack(side="bottom", fill="x", pady=(t.px(8), t.px(12)))
+        self.fact_left = tk.Label(facts, fg=MUTED, bg=INK, font=t.body(13))
+        self.fact_left.pack(side="left")
+        self.fact_right = tk.Label(facts, fg=MUTED, bg=INK, font=t.body(13))
+        self.fact_right.pack(side="right")
 
-        tk.Button(btn_frame, text="🖥 Full screenshot",
-                  command=self.capture_fullscreen,
-                  bg="#206040", fg="white",
-                  font=("Consolas", 10),
-                  padx=15, pady=8,
-                  relief="flat", cursor="hand2").pack(side="left", padx=5)
+        well = tk.Frame(p, bg=LINE)
+        well.pack(fill="both", expand=True)
+        self.well = tk.Canvas(well, bg=WELL, highlightthickness=0, height=t.px(120))
+        self.well.pack(fill="both", expand=True, padx=1, pady=1)
+        self.well.bind("<Configure>", lambda e: self._draw_well())
 
-        tk.Button(btn_frame, text="🗑 Delete",
-                  command=self.delete_image,
-                  bg="#602020", fg="white",
-                  font=("Consolas", 10),
-                  padx=15, pady=8,
-                  relief="flat", cursor="hand2").pack(side="left", padx=5)
+        self.capture_button = button(self.actions, t, "Capture", self._capture, "main", side="left")
+        self.test_button = button(self.actions, t, "Test on screen", self._test_one, "line", side="left", padx=t.px(10))
+        self.remove_button = button(self.actions, t, "Delete", self._remove, "danger", side="left")
 
-        tk.Button(btn_frame, text="✅ Done & Launch bot",
-                  command=self.finish,
-                  bg="#205060", fg="white",
-                  font=("Consolas", 10, "bold"),
-                  padx=15, pady=8,
-                  relief="flat", cursor="hand2").pack(side="left", padx=5)
+    # ── State shown ────────────────────────────────────────────
 
-        total = len(BUTTONS_TO_CAPTURE)
-        self.progress_var = tk.StringVar(value=f"Completed: {len(self.captured)}/{total}")
-        tk.Label(self.root, textvariable=self.progress_var,
-                 fg="#60ff90", bg="#1a1a2e",
-                 font=("Consolas", 10)).pack(pady=3)
+    def _user_config(self) -> dict:
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
-    def _refresh_list(self):
-        self.listbox.delete(0, "end")
-        for fname, key, desc in BUTTONS_TO_CAPTURE:
-            path = os.path.join(IMAGE_FOLDER, fname + ".png")
-            exists = os.path.exists(path)
-            status = "✓" if exists else "○"
-            color  = "#60ff90" if exists else "#ff6060"
-            self.listbox.insert("end", f"  {status}  {key:<22}  {desc[:38]}")
-            idx = self.listbox.size() - 1
-            self.listbox.itemconfig(idx, fg=color)
+    def _is_default(self, key: str) -> bool:
+        name = "team_slots" if key == "slots" else "skip_position"
+        return self.config.get(name) == DEFAULT_CONFIG[name]
 
-        total = len(BUTTONS_TO_CAPTURE)
-        captured = sum(1 for f, _, _ in BUTTONS_TO_CAPTURE if os.path.exists(os.path.join(IMAGE_FOLDER, f+".png")))
-        if hasattr(self, 'progress_var'):
-            self.progress_var.set(f"Completed: {captured}/{total}")
+    def _row_state(self, key: str):
+        if key in POSITIONS:
+            return ("Default", MUTED) if self._is_default(key) else ("Measured", GREEN)
+        if key in self.detector.missing:
+            return "Missing", ORANGE
+        if key in self.results:
+            score, reason = self.results[key]
+            return (f"Found {percent(score)}", GREEN) if reason == "found" else ("Not on screen", MUTED)
+        return "Saved", GREEN
 
-    def _get_selected(self):
-        sel = self.listbox.curselection()
-        if not sel:
-            messagebox.showwarning("Warning", "Please select a button from the list first!")
-            return None, None, None
-        return BUTTONS_TO_CAPTURE[sel[0]]
+    def _refresh(self):
+        for key, (row, name, state) in self.rows.items():
+            bg = PICKED if key == self.selected else INK
+            text, color = self._row_state(key)
+            row.config(bg=bg)
+            name.config(bg=bg, font=self.t.body(14, key == self.selected))
+            state.config(bg=bg, text=text, fg=color)
+        self.progress.config(text=f"{len(self.detector.images)} of {len(BUTTONS)} images ready")
 
-    def capture_selection(self):
-        fname, key, desc = self._get_selected()
-        if not fname:
+    def _step(self, by: int):
+        keys = list(self.rows)
+        self._select(keys[(keys.index(self.selected) + by) % len(keys)])
+
+    def _select(self, key: str):
+        self.selected = key
+        self._refresh()
+        self._show_row(key)
+        is_button = key in BUTTONS
+        saved = is_button and key not in self.detector.missing
+        label, about = (BUTTONS[key][1], BUTTONS[key][3]) if is_button else POSITIONS[key]
+        self.name.config(text=label)
+        self.about.config(text=about)
+        self.capture_button.config(text=("Capture again" if saved else "Capture") if is_button else "Measure on screen")
+        self.test_button.config(text="Test on screen", state="normal" if saved or not is_button else "disabled")
+        self.test_button.box.pack_forget()
+        self.remove_button.box.pack_forget()
+        if is_button:
+            self.test_button.box.pack(side="left", padx=self.t.px(10))
+        if saved or (not is_button and not self._is_default(key)):
+            self.remove_button.config(text="Delete" if is_button else "Back to default")
+            self.remove_button.box.pack(side="left", padx=0 if is_button else self.t.px(10))
+
+        self.picture = read_image(os.path.join(self.folder, BUTTONS[key][0])) if saved else None
+        left = right = ""
+        if saved and self.picture is not None:
+            h, w = self.picture.shape[:2]
+            left = f"{BUTTONS[key][0]}, {w} × {h} px"
+            captured = load_meta(self.folder).get(BUTTONS[key][0])
+            right = f"Captured on a {captured}p screen" if captured else ""
+        elif not is_button:
+            value = self.config.get("team_slots" if key == "slots" else "skip_position")
+            spots = value if isinstance(value, list) else [value]
+            left = "   ".join(f"{p['x']:.0f}, {p['y']:.0f}" for p in spots if "x" in p)
+            right = "On a 1920 × 1080 scale"
+        self.fact_left.config(text=left)
+        self.fact_right.config(text=right)
+        self._draw_well()
+        self._say_result(key)
+
+    def _show_row(self, key):
+        self.root.update_idletasks()
+        row, canvas = self.rows[key][0], self.scroll
+        total = max(1, canvas.bbox("all")[3])
+        top, bottom, view = row.winfo_y(), row.winfo_y() + row.winfo_height(), canvas.winfo_height()
+        first = canvas.canvasy(0)
+        if view > 1 and top < first:
+            canvas.yview_moveto(max(0, top - self.t.px(30)) / total)
+        elif view > 1 and bottom > first + view:
+            canvas.yview_moveto((bottom - view + self.t.px(30)) / total)
+
+    def _draw_well(self):
+        c = self.well
+        c.delete("all")
+        w, h, key = c.winfo_width(), c.winfo_height(), self.selected
+        if w < 20:
             return
-        self.info_var.set(f"Preparing: {key} - {desc}")
+        if key in POSITIONS:
+            self._draw_positions(c, w, h, key)
+        elif self.picture is not None:
+            self.shown = to_photo(self.picture, w - self.t.px(40), h - self.t.px(30))
+            c.create_image(w // 2, h // 2, image=self.shown)
+        else:
+            c.create_text(w // 2, h // 2, text="No image yet", fill=MUTED, font=self.t.body(15))
+
+    def _draw_positions(self, c, w, h, key):
+        """The clicks, placed on an outline of the game."""
+        t = self.t
+        gh = h - t.px(20)
+        k = gh / REF_H
+        gw = REF_H * 9 / 16 * k
+        x0, y0 = (w - gw) / 2, t.px(10)
+        c.create_rectangle(x0, y0, x0 + gw, y0 + gh, outline=EDGE, fill=PANEL)
+        value = self.config.get("team_slots" if key == "slots" else "skip_position")
+        spots = value if isinstance(value, list) else [value]
+        r = max(t.px(5), 34 * k)
+        for i, p in enumerate(spots):
+            if "x" not in p:
+                continue
+            x, y = w / 2 + (p["x"] - REF_W / 2) * k, y0 + p["y"] * k
+            c.create_oval(x - r, y - r, x + r, y + r, fill=ORANGE, outline="")
+            if len(spots) > 1:
+                c.create_text(x, y, text=str(i + 1), fill=INK, font=t.head(max(9, round(r / t.k * 1.2))))
+
+    def _say(self, big="", color=MUTED, title="", hint=""):
+        self.score.pack_forget()
+        if big:
+            self.score.config(text=big, fg=color)
+            self.score.pack(side="left", padx=(0, self.t.px(14)), before=self.words)
+        self.says.config(text=title)
+        self.hint.config(text=hint)
+
+    def _say_result(self, key):
+        if key in POSITIONS:
+            self._say(title="Default position" if self._is_default(key) else "Measured on your screen",
+                      hint="Measure it again only if the bot clicks next to it.")
+            return
+        need = f"{self.detector.threshold_of(key):.0%}"
+        if key in self.detector.missing:
+            self._say(title="This image is missing", hint="Show the button in the game, then click Capture.")
+        elif key not in self.results:
+            self._say(title="Not tested yet", hint="Show the button in the game, then click Test on screen.")
+        else:
+            score, reason = self.results[key]
+            big = percent(score)
+            if reason == "found":
+                self._say(big, GREEN, "Found on screen", f"The bot needs {need} to click it.")
+            elif reason == "not on screen":
+                self._say(big, MUTED, "Not found on screen",
+                          f"The bot needs {need}. If the button is visible right now, capture it again.")
+            else:
+                self._say(big, ORANGE, "Refused: " + reason, "Something looks like this button, but it is not the same one.")
+
+    # ── Seeing the screen ──────────────────────────────────────
+
+    def _with_screen(self, action):
+        """Hides this window, takes a picture of the monitor that shows BlueStacks, calls action(shot, monitor, rect)."""
+        self.window.find()
+        rect = self.window.rect()
+        if rect is None:
+            self.window.bring_up()
+            rect = self.window.rect()
+        self.root.withdraw()
         self.root.update()
-        self.root.withdraw()
-        time.sleep(0.4)
-        SelectionCapture(self.root, fname, key, desc, self._on_capture_done)
 
-    def capture_fullscreen(self):
-        fname, key, desc = self._get_selected()
-        if not fname:
-            return
-        self.root.withdraw()
-        time.sleep(0.4)
-        ss = pyautogui.screenshot()
-        ss_np = np.array(ss)
-        self.root.deiconify()
-        CropWindow(self.root, ss_np, fname, key, desc, self._on_capture_done)
-
-    def _on_capture_done(self, fname, success):
-        self.root.deiconify()
-        if success:
-            self.captured[fname] = True
-            self.info_var.set(f"✓ Saved: images/{fname}.png")
-        else:
-            self.info_var.set("Capture cancelled")
-        self._refresh_list()
-
-    def delete_image(self):
-        fname, key, _ = self._get_selected()
-        if not fname:
-            return
-        path = os.path.join(IMAGE_FOLDER, fname + ".png")
-        if os.path.exists(path):
-            os.remove(path)
-            self.captured.pop(fname, None)
-            self.info_var.set(f"🗑 Deleted: {fname}.png")
-        else:
-            self.info_var.set("No image to delete for this item")
-        self._refresh_list()
-
-    def finish(self):
-        total   = len(BUTTONS_TO_CAPTURE)
-        missing = [k for f, k, _ in BUTTONS_TO_CAPTURE if not os.path.exists(os.path.join(IMAGE_FOLDER, f+".png"))]
-
-        if missing:
-            ans = messagebox.askyesno("Missing images",
-                f"{len(missing)}/{total} images missing:\n{', '.join(missing[:6])}...\n\n"
-                "The bot can still run but may be incomplete.\n"
-                "Continue anyway?")
-            if not ans:
+        def shoot():
+            try:
+                monitor = self.grabber.monitor_of(rect)
+                shot = self.grabber.grab(monitor)
+            except Exception as e:
+                common.logger.debug(f"Capture failed: {e}")
+                shot = None
+            if shot is None:
+                self.root.deiconify()
+                messagebox.showerror("DBFarmer", "The screen could not be captured. Try again.")
                 return
+            action(shot, monitor, rect)
+        self.root.after(350, shoot)      # time for Windows to finish the closing animation
 
+    def _frame(self, shot, monitor, rect):
+        area = game_area(clip(rect, monitor), self.config.get("search_area", "center")) if rect else monitor
+        x, y = area.left - monitor.left, area.top - monitor.top
+        return Frame(shot[y:y + area.height, x:x + area.width].copy(), area.left, area.top, monitor.height)
+
+    def _capture(self):
+        key = self.selected
+        if key in POSITIONS:
+            return self._measure(key)
+
+        def show(shot, monitor, rect):
+            def done(area):
+                self.root.deiconify()
+                if area is None:
+                    return
+                x0, y0, x1, y1 = area
+                if write_image(os.path.join(self.folder, BUTTONS[key][0]), shot[y0:y1, x0:x1]):
+                    meta = load_meta(self.folder)
+                    meta[BUTTONS[key][0]] = monitor.height
+                    save_meta(self.folder, meta)
+                    self.detector.load()
+                    self.results.pop(key, None)
+                    if key == "LegendsPointer":     # the slots are placed around this image
+                        k = monitor.height / REF_H
+                        self._write_config({"team_anchor": {
+                            "x": round(REF_W / 2 + ((x0 + x1) / 2 - monitor.width / 2) / k),
+                            "y": round((y0 + y1) / 2 / k), "image_size": [x1 - x0, y1 - y0]}})
+                    self._test_with(shot, monitor, rect, [key])
+                else:
+                    messagebox.showerror("DBFarmer", "The image could not be saved. Windows may be protecting this folder: "
+                                                     "move DBFarmer out of Documents or Desktop.")
+                self._select(key)
+            Picker(self, shot, monitor, f"Drag a box around: {BUTTONS[key][1]}. Esc to cancel.", done)
+        self._with_screen(show)
+
+    def _measure(self, key):
+        def show(shot, monitor, rect):
+            def done(spots):
+                self.root.deiconify()
+                if spots is None:
+                    return
+                k = monitor.height / REF_H
+                base = [{"x": round(REF_W / 2 + (x - monitor.width / 2) / k), "y": round(y / k)} for x, y in spots]
+                changes = {}
+                if key == "skip":
+                    changes["skip_position"] = {"mode": "absolute", **base[0]}
+                else:
+                    changes["team_slots"] = base
+                    # Remember where the marker was: the slots then follow the game window
+                    marker = self.detector.find("LegendsPointer", self._frame(shot, monitor, rect))
+                    changes["team_anchor"] = None
+                    if marker:
+                        h, w = self.detector.images["LegendsPointer"].shape[:2]
+                        changes["team_anchor"] = {
+                            "x": round(REF_W / 2 + (marker.x - monitor.left - monitor.width / 2) / k),
+                            "y": round((marker.y - monitor.top) / k), "image_size": [w, h]}
+                self._write_config(changes)
+                self._select(key)
+            text = "Click the six characters in order. Esc to cancel." if key == "slots" else "Click on Skip. Esc to cancel."
+            Picker(self, shot, monitor, text, done, points=6 if key == "slots" else 1)
+        self._with_screen(show)
+
+    def _write_config(self, changes: dict):
+        data = self._user_config() or dict(self.config)
+        data.update(changes)
+        self.config.update(changes)
+        if not common.save_config(data):
+            messagebox.showerror("DBFarmer", "config.json could not be saved. Windows may be protecting this folder: "
+                                             "move DBFarmer out of Documents or Desktop.")
+
+    def _test_with(self, shot, monitor, rect, keys):
+        frame = self._frame(shot, monitor, rect)
+        for key in keys:
+            if key in self.detector.images:
+                _, score, reason = self.detector.probe(key, frame)
+                self.results[key] = (score, reason)
+
+    def _test(self, keys):
+        def run(shot, monitor, rect):
+            self._test_with(shot, monitor, rect, keys)
+            self.root.deiconify()
+            self._select(self.selected)
+            if rect is None:
+                self.hint.config(text="BlueStacks was not found, so the whole screen was searched.")
+        self._with_screen(run)
+
+    def _test_one(self):
+        self._test([self.selected])
+
+    def _test_all(self):
+        self.results.clear()
+        self._test(list(BUTTONS))
+
+    # ── Other actions ──────────────────────────────────────────
+
+    def _remove(self):
+        key = self.selected
+        if key in POSITIONS:
+            names = ("team_slots", "team_anchor") if key == "slots" else ("skip_position",)
+            self._write_config({n: DEFAULT_CONFIG[n] for n in names})
+        else:
+            file = BUTTONS[key][0]
+            if not messagebox.askyesno("DBFarmer", f"Delete the image of {BUTTONS[key][1]}? The bot needs it to work."):
+                return
+            try:
+                os.remove(os.path.join(self.folder, file))
+            except OSError as e:
+                messagebox.showerror("DBFarmer", f"{file} could not be deleted: {e}")
+                return
+            meta = load_meta(self.folder)
+            meta.pop(file, None)
+            save_meta(self.folder, meta)
+            self.results.pop(key, None)
+            self.detector.load()
+        self._select(key)
+
+    def _launch(self):
+        missing = [BUTTONS[k][1] for k in self.detector.missing]
+        if missing and not messagebox.askyesno(
+                "DBFarmer", f"Images still missing: {', '.join(missing)}.\n\nThe bot can get stuck without them. Launch it anyway?"):
+            return
+        self.launch = True
         self.root.destroy()
-        print("\n[INFO] Capture tool closed. Launching bot...")
-        import subprocess
-        subprocess.Popen([sys.executable, "main.py"])
-        sys.exit(0)
 
     def run(self):
-        self.root.mainloop()
-
-
-class SelectionCapture:
-    """Transparent overlay to select a zone on screen."""
-
-    def __init__(self, parent, fname, key, desc, callback):
-        self.fname    = fname
-        self.key      = key
-        self.callback = callback
-        self.start_x  = None
-        self.start_y  = None
-        self.rect     = None
-
-        self.win = tk.Toplevel(parent)
-        self.win.attributes("-fullscreen", True)
-        self.win.attributes("-alpha", 0.35)
-        self.win.configure(bg="black")
-        self.win.attributes("-topmost", True)
-
-        self.canvas = tk.Canvas(self.win, cursor="crosshair", bg="black",
-                                 highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
-
-        sw = self.win.winfo_screenwidth()
-        self.canvas.create_text(sw//2, 40,
-                                 text=f"Select zone: {key}\n{desc}\n(Click and drag)",
-                                 fill="yellow", font=("Arial", 14, "bold"),
-                                 justify="center")
-
-        self.canvas.bind("<ButtonPress-1>",   self._on_press)
-        self.canvas.bind("<B1-Motion>",       self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_release)
-        self.win.bind("<Escape>", lambda e: self._cancel())
-
-    def _on_press(self, e):
-        self.start_x = e.x
-        self.start_y = e.y
-        self.rect = self.canvas.create_rectangle(
-            e.x, e.y, e.x, e.y, outline="#b060ff", width=2, fill="")
-
-    def _on_drag(self, e):
-        if self.rect:
-            self.canvas.coords(self.rect, self.start_x, self.start_y, e.x, e.y)
-
-    def _on_release(self, e):
-        x1 = min(self.start_x, e.x)
-        y1 = min(self.start_y, e.y)
-        x2 = max(self.start_x, e.x)
-        y2 = max(self.start_y, e.y)
-
-        if x2 - x1 < 5 or y2 - y1 < 5:
-            self._cancel()
-            return
-
-        self.win.destroy()
-        time.sleep(0.1)
-        clean_ss = pyautogui.screenshot(region=(x1, y1, x2-x1, y2-y1))
-        clean_np = np.array(clean_ss)
-
-        path = os.path.join(IMAGE_FOLDER, self.fname + ".png")
-        cv2.imwrite(path, cv2.cvtColor(clean_np, cv2.COLOR_RGB2BGR))
-        print(f"[OK] Saved: {path} ({x2-x1}x{y2-y1}px)")
-        self.callback(self.fname, True)
-
-    def _cancel(self):
-        self.win.destroy()
-        self.callback(self.fname, False)
-
-
-class CropWindow:
-    """Window to crop a full screenshot."""
-
-    def __init__(self, parent, ss_np, fname, key, desc, callback):
-        self.fname    = fname
-        self.ss_np    = ss_np
-        self.callback = callback
-
-        self.win = tk.Toplevel(parent)
-        self.win.title(f"Crop: {key}")
-        self.win.configure(bg="#1a1a2e")
-        self.win.attributes("-topmost", True)
-
-        tk.Label(self.win, text=f"Select zone for: {key}\n{desc}",
-                 fg="#ffcc00", bg="#1a1a2e",
-                 font=("Consolas", 9)).pack(pady=5)
-
-        h, w = ss_np.shape[:2]
-        max_w, max_h = 900, 550
-        scale = min(max_w/w, max_h/h)
-        self.scale = scale
-        disp_w = int(w * scale)
-        disp_h = int(h * scale)
-
-        img_rgb  = cv2.cvtColor(ss_np, cv2.COLOR_RGB2BGR)
-        img_disp = cv2.resize(img_rgb, (disp_w, disp_h))
-        img_pil  = Image.fromarray(cv2.cvtColor(img_disp, cv2.COLOR_BGR2RGB))
-        self.tk_img = ImageTk.PhotoImage(img_pil)
-
-        self.canvas = tk.Canvas(self.win, width=disp_w, height=disp_h,
-                                 cursor="crosshair", bg="black")
-        self.canvas.pack(padx=5, pady=5)
-        self.canvas.create_image(0, 0, anchor="nw", image=self.tk_img)
-
-        self.start_x = self.start_y = None
-        self.rect = None
-
-        self.canvas.bind("<ButtonPress-1>",   self._on_press)
-        self.canvas.bind("<B1-Motion>",       self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_release)
-        self.win.bind("<Escape>", lambda e: self._cancel())
-
-        btn_f = tk.Frame(self.win, bg="#1a1a2e")
-        btn_f.pack(pady=5)
-        tk.Button(btn_f, text="Cancel", command=self._cancel,
-                  bg="#602020", fg="white", padx=10).pack(side="left", padx=5)
-
-    def _on_press(self, e):
-        self.start_x = e.x
-        self.start_y = e.y
-        if self.rect:
-            self.canvas.delete(self.rect)
-        self.rect = self.canvas.create_rectangle(e.x, e.y, e.x, e.y,
-                                                  outline="#b060ff", width=2)
-
-    def _on_drag(self, e):
-        if self.rect:
-            self.canvas.coords(self.rect, self.start_x, self.start_y, e.x, e.y)
-
-    def _on_release(self, e):
-        x1 = int(min(self.start_x, e.x) / self.scale)
-        y1 = int(min(self.start_y, e.y) / self.scale)
-        x2 = int(max(self.start_x, e.x) / self.scale)
-        y2 = int(max(self.start_y, e.y) / self.scale)
-
-        if x2 - x1 < 5 or y2 - y1 < 5:
-            return
-
-        self.win.destroy()
-        crop = self.ss_np[y1:y2, x1:x2]
-        path = os.path.join(IMAGE_FOLDER, self.fname + ".png")
-        cv2.imwrite(path, cv2.cvtColor(crop, cv2.COLOR_RGB2BGR))
-        print(f"[OK] Saved: {path} ({x2-x1}x{y2-y1}px)")
-        self.callback(self.fname, True)
-
-    def _cancel(self):
-        self.win.destroy()
-        self.callback(self.fname, False)
+        try:
+            self.root.mainloop()
+        except KeyboardInterrupt:
+            pass
+        if self.launch:
+            # Waits for the bot: two programs must not share the console of start.bat
+            sys.exit(subprocess.call([sys.executable, os.path.join(common.APP_DIR, "main.py")]))
 
 
 if __name__ == "__main__":
-    print("DBFarmer v2 - Image Capture Tool")
-    print("="*40)
-    app = CaptureApp()
-    app.run()
+    common.enable_dpi_awareness()
+    common.setup_logging("WARNING")
+    CaptureApp().run()

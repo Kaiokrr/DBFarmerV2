@@ -1,0 +1,227 @@
+"""
+A pretend Dragon Ball Legends, drawn with the real button images, on a pretend clock.
+It lets the whole bot run without BlueStacks. See test_bot.py.
+"""
+
+import os
+import sys
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from common import APP_DIR, BUTTONS          # noqa: E402
+from vision import Rect, read_image          # noqa: E402
+
+RAW = {k: read_image(os.path.join(APP_DIR, "images", v[0])) for k, v in BUTTONS.items()}
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += max(0.001, s)
+
+
+def background(h, w, seed):
+    r = np.random.default_rng(seed)
+    small = r.integers(25, 230, (h // 45 + 1, w // 45 + 1, 3), np.uint8)
+    img = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+    for _ in range(40):
+        p = [int(v) for v in r.integers(0, [w, h])]
+        cv2.putText(img, "HP%d" % r.integers(999), p, 0, float(r.uniform(.4, 1.1)), [int(v) for v in r.integers(0, 255, 3)], 2)
+    return img
+
+
+class Game:
+    """
+    levels: list of "battle", "cutscene", "defeat" (lost once), "freeze" (game stops moving)
+    """
+
+    def __init__(self, levels, screen=(1920, 1080), window=None, clock=None, scale=1.0, lose_clicks=0.0, taps=(1, 2),
+                 demo_on=False, seed=0, start="home"):
+        self.clock = clock or Clock()
+        self.screen = Rect(0, 0, *screen)
+        self.win = window or Rect(0, 0, *screen)
+        self.k = self.win.height / 1080 * scale
+        self.levels, self.i = list(levels), 0
+        self.rng = np.random.default_rng(seed)
+        self.lose_clicks, self.taps, self.demo_on = lose_clicks, taps, demo_on
+        self.minimized = False
+        self.corner = False
+        self.clicks, self.bad, self.history = [], [], []
+        self.finished = 0
+        self.fight_time, self.lost, self.thawed = 40, False, False
+        self.go(start)
+
+    # ── state machine ──
+
+    def go(self, state, delay=0.7):
+        """Next screen after a short black transition."""
+        self.state, self.since, self.ready_at = state, self.clock(), self.clock() + delay
+        self.history.append(state)
+        if state == "team":
+            self.selected = set()
+        if state == "results":
+            self.queue = [t for _ in range(2) for t in ["tap"] * int(self.rng.integers(self.taps[0], self.taps[1] + 1)) + ["ok"]]
+        self.bg = background(self.win.height, int(self.win.height * 9 / 16), int(self.rng.integers(1 << 30)))
+
+    def level(self):
+        return self.levels[self.i] if self.i < len(self.levels) else "end"
+
+    def next_level(self, won=True):
+        if won:
+            self.i += 1
+            self.finished += 1
+        kind = self.level()
+        self.go("end" if kind == "end" else "slide" if kind == "cutscene" else "prepare")
+
+    def items(self):
+        """Buttons on this screen: (key, x, y) in 1080p game coordinates. Game picture is 608 x 1080."""
+        s, t = self.state, self.clock() - self.ready_at
+        demo = ("DemoChecked" if self.demo_on else "DemoCheckmark", 180, 800)
+        prepare = [demo, ("StartBattleButton", 425, 904), ("BackButton", 50, 1020)]
+        return {
+            "home":     [("StoryButton", 138, 792), ("HomeButton", 80, 1010)],
+            "continue": [("ContinueButton", 460, 819), ("BackButton", 50, 1020)],
+            "prepare":  prepare,
+            "team":     [("LegendsPointer", 489, 541), ("ReadyButton", 287, 987), ("BackButton", 50, 1020)],
+            "fight":    [("InCombatIndicator", 60, 60)],
+            "banner":   [("FinishedPointer", 300, 300)],
+            "defeat":   [("RematchButton", 160, 950), ("OkBattleButton", 440, 950)],
+            "results":  [("TapArrow", 304, 1000)] if getattr(self, "queue", None) and self.queue[0] == "tap" else [("OkBattleButton", 304, 950)],
+            "replay":   prepare + [("NoButton", 170, 640), ("YesButton", 430, 640)],
+            "slide":    [("SkipButton", 464, 70), ("StorySlide", 300, 70)],
+            "skip?":    [("SkipButton", 464, 70), ("StorySlide", 300, 70), ("NoButton", 170, 640), ("YesButton", 430, 640)],
+            "quit?":    [("NoButton", 170, 640), ("QuitBattleButton", 430, 640)],
+            "shop":     [("BackButton", 50, 1020)],
+            "end":      [],
+        }[s] if t >= 0 else []
+
+    def draw(self):
+        W, H = self.win.width, self.win.height
+        img = np.full((H, W, 3), 12, np.uint8)
+        gw = self.bg.shape[1]
+        self.ox = (W - gw) // 2
+        game = self.bg.copy()
+        now = self.clock()
+        if now < self.ready_at:
+            game[:] = 0
+        items = self.items()
+        popup = self.state in ("replay", "skip?", "quit?")
+        if self.state == "fight":
+            if self.level() != "freeze" or self.thawed:
+                for j in range(5):
+                    a = now * (1.3 + j) + j
+                    cv2.circle(game, (int(gw * (.5 + .3 * np.sin(a))), int(H * (.5 + .2 * np.cos(a * 1.7)))), 50, (60 * j, 200, 255), -1)
+        for n, (key, x, y) in enumerate(items):
+            t = RAW[key]
+            t = cv2.resize(t, None, fx=self.k, fy=self.k, interpolation=cv2.INTER_AREA if self.k < 1 else cv2.INTER_CUBIC)
+            h, w = t.shape[:2]
+            slide = max(0, 0.4 - (now - self.ready_at)) * 120 * self.k      # buttons slide in
+            x0, y0 = int(x * H / 1080 - w / 2), int(y * H / 1080 - h / 2 + slide)
+            x0, y0 = max(0, min(x0, gw - w)), max(0, min(y0, H - h))
+            game[y0:y0 + h, x0:x0 + w] = t
+            if popup and n == len(items) - 3:
+                game = (game * 0.4).astype(np.uint8)
+                cv2.rectangle(game, (int(gw * .05), int(H * .4)), (int(gw * .95), int(H * .65)), (235, 235, 235), -1)
+        img[:, self.ox:self.ox + gw] = game
+        return img
+
+    # ── clicks ──
+
+    def hit(self, x, y):
+        gx, gy = (x - self.win.left - self.ox) * 1080 / self.win.height, (y - self.win.top) * 1080 / self.win.height
+        if self.state == "team":
+            for n, (sx, sy) in enumerate([(189 + 100 * c, 631 + 100 * r) for r in range(2) for c in range(3)]):
+                if abs(gx - sx) < 40 and abs(gy - sy) < 40:
+                    return f"slot{n}"
+        for key, bx, by in reversed(self.items()):
+            h, w = RAW[key].shape[:2]
+            if abs(gx - bx) < w / 2 and abs(gy - by) < h / 2 + 4:
+                if self.state in ("replay", "skip?", "quit?") and key not in ("YesButton", "NoButton", "QuitBattleButton"):
+                    return None
+                return key
+        return None
+
+    def click(self, x, y):
+        self.draw()
+        key = self.hit(x, y)
+        self.clicks.append((round(self.clock(), 1), self.state, key))
+        if self.clock() < self.ready_at:
+            return
+        if self.rng.random() < self.lose_clicks:
+            return
+        s = self.state
+        if key is None:
+            if s not in ("slide", "skip?"):
+                self.bad.append((s, int(x), int(y)))
+            return
+        if s == "home" and key == "StoryButton": self.go("continue")
+        elif s == "continue" and key == "ContinueButton": self.i -= 1; self.finished -= 1; self.next_level()
+        elif s == "prepare" and key in ("DemoChecked", "DemoCheckmark"): self.demo_on = not self.demo_on
+        elif s == "prepare" and key == "StartBattleButton":
+            if self.demo_on: self.bad.append(("started with demo on",))
+            self.go("team", 1.5)
+        elif s == "team" and key.startswith("slot"): self.selected ^= {key}
+        elif s == "team" and key == "ReadyButton":
+            if len(self.selected) != 6: self.bad.append(("ready with", len(self.selected)))
+            self.fight_time = 45 + self.rng.random() * 40
+            self.thawed = False
+            self.lost = self.level() == "defeat"
+            self.go("fight", 2)
+        elif s == "banner": self.go("defeat" if self.lost else "results", 1.5)
+        elif s == "defeat" and key == "RematchButton":
+            self.levels[self.i] = "battle"; self.lost = False; self.go("fight", 2)
+        elif s == "defeat": self.next_level(won=False)
+        elif s == "results":
+            self.queue.pop(0)
+            self.ready_at = self.clock() + 0.8
+            if not self.queue: self.go("replay")
+        elif s == "replay" and key == "YesButton": self.next_level()
+        elif s == "slide" and key == "SkipButton": self.go("skip?", 0.3)
+        elif s == "skip?" and key == "YesButton": self.next_level()
+        elif s == "skip?" and key == "NoButton": self.go("slide")
+        elif s == "quit?" and key == "QuitBattleButton": self.go("home")
+        elif s == "quit?": self.go("fight")
+        elif key == "BackButton": self.go({"team": "prepare", "prepare": "continue", "continue": "home", "shop": "home"}.get(s, "home"))
+
+    def tick(self):
+        if self.state == "fight" and self.clock() > self.ready_at + self.fight_time and (self.level() != "freeze" or self.thawed):
+            self.go("banner", 0.5)
+
+    def key(self, name):
+        if self.state == "fight":
+            self.levels[self.i] = "battle"      # it freezes only once
+            self.go("quit?")
+
+    # ── what the bot expects ──
+
+    def in_corner(self):
+        return self.corner
+
+    def rect(self):
+        return None if self.minimized else self.win
+
+    def find(self):
+        return self
+
+    def bring_up(self, maximize=False):
+        self.minimized = False
+        return True
+
+    def monitor_of(self, rect):
+        return self.screen
+
+    def grab(self, r):
+        self.clock.sleep(0.03)
+        self.tick()
+        desk = np.full((self.screen.height, self.screen.width, 3), 90, np.uint8)
+        w = self.win
+        desk[w.top:w.top + w.height, w.left:w.left + w.width] = self.draw()
+        x, y = r.left - self.screen.left, r.top - self.screen.top
+        return desk[y:y + r.height, x:x + r.width].copy()

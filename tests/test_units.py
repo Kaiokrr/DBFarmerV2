@@ -1,0 +1,75 @@
+"""Small checks that need no screen.   python tests/test_units.py"""
+
+import json
+import logging
+import os
+import sys
+import tempfile
+
+from fake_game import RAW, background
+import common
+from common import APP_DIR, DEFAULT_CONFIG
+from vision import Detector, Frame, pick_window
+
+logging.getLogger("DBFarmer").setLevel(logging.CRITICAL)
+
+
+class Win:
+    def __init__(self, title, w=1000, h=800):
+        self.title, self.width, self.height = title, w, h
+
+
+def test_window_choice():
+    wanted = "BlueStacks App Player"
+    real = Win("Bluestacks App Player")
+    others = [Win("BlueStacks App Player - YouTube - Google Chrome", 1920, 1080), Win("BlueStacks X", 1920, 1080),
+              Win("BlueStacks Multi Instance Manager"), Win("Notes")]
+    assert pick_window(others + [real], wanted) is real
+    assert pick_window([Win("Notes"), Win("BlueStacks X")], wanted) is None
+    second = Win("BlueStacks App Player 2")
+    assert pick_window([second, Win("Notes")], wanted) is second
+
+
+def config_from(text):
+    with tempfile.TemporaryDirectory() as folder:
+        common.CONFIG_PATH = os.path.join(folder, "config.json")
+        if text is not None:
+            with open(common.CONFIG_PATH, "w", encoding="utf-8") as f:
+                f.write(text)
+        config = common.load_config()
+        with open(common.CONFIG_PATH, encoding="utf-8") as f:
+            return config, f.read()
+
+
+def test_config():
+    assert config_from(None)[0] == DEFAULT_CONFIG
+    broken = '{"confidence": 0.8,,}'
+    config, after = config_from(broken)
+    assert config == DEFAULT_CONFIG and after == broken, "a file with a typo must be left untouched"
+    config, _ = config_from(json.dumps({"confidence": "high", "team_slots": [{"x": 1, "y": 2}]}))
+    assert config["confidence"] == 0.75
+    assert config["team_anchor"] is None, "slots measured by hand must not be moved"
+
+
+def test_lookalikes():
+    detector = Detector(os.path.join(APP_DIR, "images"))
+    assert not detector.missing, detector.missing
+    for group in (("YesButton", "OkBattleButton", "ReadyButton"), ("NoButton", "QuitBattleButton", "RematchButton"),
+                  ("DemoCheckmark", "DemoChecked"), ("SkipButton", "StorySlide")):
+        for shown in group:
+            for dim in (1.0, 0.4):
+                game = background(1080, 864, 7)
+                h, w = RAW[shown].shape[:2]
+                game[500:500 + h, 300:300 + w] = RAW[shown]
+                frame = Frame((game * dim).astype("uint8"))
+                seen = [k for k in group if detector.find(k, frame)]
+                hidden = dim < 1 and shown not in ("DemoCheckmark", "DemoChecked", "SkipButton", "StorySlide")
+                assert seen == ([] if hidden else [shown]), (shown, dim, seen)
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
+            print("ok  ", name)
+    sys.exit(0)
