@@ -30,6 +30,20 @@ You can start from any screen. The button images included in `images/` are resiz
 
 The bot uses your real mouse, so the computer is busy while it runs. Keep the BlueStacks window visible.
 
+## Session summary
+
+When you click Stop, the overlay shows what the session did: story stages done, battles won, cutscenes, stages per hour, average battle time and defeats. The console and the log get the same summary.
+
+<img src="docs/summary.png" alt="Session summary of DBFarmer" width="360">
+
+It can also tell you **how many Chrono Crystals you earned**. Show the bot where the counter is, once:
+
+1. Open the game on its home screen, then the capture tool (**2** in `start.bat`).
+2. Choose **Crystal counter** at the end of the list, click **Mark on screen** and drag a box around the number, without the icon.
+3. Check that the tool reads your number.
+
+Then start the bot from the home screen. After Stop, click **Count crystals**: the bot goes back to the home screen and compares. It skips the current cutscene if there is one, and never leaves a battle. If it cannot read a number for sure, it shows you both pictures instead of guessing.
+
 ## Updates
 
 When it starts, the bot looks for a newer [release](https://github.com/Kaiokrr/DBFarmerV2/releases) and shows what is new. **Update now** installs it and restarts the program. **Not now** starts farming as usual, and so does no answer after 30 seconds. Nothing is ever installed without your click.
@@ -64,7 +78,7 @@ Everything is in `config.json`.
 | `pause_key` | `F8` | Pause key, from `F1` to `F12` |
 | `check_updates` | `true` | Looks for an update when the program starts |
 | `log_level` | `INFO` | `DEBUG` prints every detection in the console |
-| `skip_position`, `team_slots`, `team_anchor` | | Click positions on a 1920x1080 scale. The capture tool writes them for you |
+| `skip_position`, `team_slots`, `team_anchor`, `crystal_counter` | | Places on the screen. The capture tool writes them for you |
 
 ## Problems
 
@@ -84,6 +98,7 @@ Everything is in `config.json`.
 - Checks that each click worked, and clicks again if the game missed it.
 - Notices a frozen battle after 60 seconds instead of 10 minutes.
 - Moving the mouse to the corner now really pauses the bot.
+- Shows a summary after each session, with the Chrono Crystals you earned.
 - Offers new versions when it starts, and installs them in one click.
 - New overlay with Pause, Stop and F8, and a new capture tool that tests your images.
 - Starts from any screen, survives a minimized or restarted BlueStacks, and no longer crashes when Windows blocks the `logs` folder.
@@ -99,6 +114,7 @@ Everything is in `config.json`.
 | `ui.py` | Theme and overlay |
 | `capture.py` | Capture tool |
 | `common.py` | Settings, logs, list of buttons |
+| `digits.py` | Reads the crystal counter. `digits.npz` is its model, made by `tools/train_digits.py` |
 | `updater.py` | Updates from the GitHub releases |
 | `menu.py` | Menu opened by `start.bat` |
 

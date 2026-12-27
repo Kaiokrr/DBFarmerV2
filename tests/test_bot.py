@@ -4,9 +4,9 @@ import copy
 import logging
 import sys
 
-from fake_game import Clock, Game, RAW
+from fake_game import COUNTER, Clock, Game
 from common import DEFAULT_CONFIG
-from vision import Rect
+from vision import Rect, mark_counter
 from bot import Farmer
 
 logging.getLogger("DBFarmer").setLevel(logging.CRITICAL)
@@ -44,6 +44,41 @@ def check(name, levels, expect=None, allow_bad=0, **options):
           f"{ui['recoveries']} recoveries, {len(game.bad)} bad clicks {game.bad[:3]}")
     if not good:
         print("     ", game.history[-12:], game.clicks[-6:], ui["events"][-6:])
+    return good
+
+
+def counter_marked_at(height=1080):
+    """The setting that the capture tool writes, for a screen of this height."""
+    game = Game([], screen=(height * 16 // 9, height))
+    bot = Farmer(copy.deepcopy(DEFAULT_CONFIG), window=game, grabber=game, mouse=game, clock=game.clock, sleep=game.clock.sleep)
+    game.clock.sleep(5)
+    frame = bot._look()
+    game.draw()
+    k = height / 1080
+    area = Rect(*(round(v) for v in (game.ox + COUNTER[0] * k, COUNTER[1] * k, COUNTER[2] * k, COUNTER[3] * k)))
+    return {"crystal_counter": mark_counter(area, bot._see("StoryButton", frame=frame), frame, bot._story_size())}
+
+
+def check_crystals(name, levels, want, marked=1080, count=True, before=None, stop_when=None, **options):
+    """Plays, then presses "Count crystals". want: (state, gain)."""
+    def stop(game, bot, t):
+        if stop_when and stop_when(game):
+            bot.stop()
+    game, bot, _ = play(levels, config=counter_marked_at(marked), on_frame=stop, **options)
+    first = bot.summary()
+    active = first["active"]
+    if before:
+        before(game, bot)
+    if count:
+        game.grab = type(game).grab.__get__(game)
+        if game.state == "end":
+            game.go("shop")
+        bot.count_crystals()
+    s = bot.summary()
+    good = (s["crystals"], s["gain"]) == want and s["active"] == active and s["stages"] == game.finished
+    print(f"{'ok  ' if good else 'FAIL'} {name}: {s['crystals']} {s['gain']}, {s['stages']} stages, before counting: {first['crystals']}")
+    if not good:
+        print("     ", game.history[-8:], bot.snapshot()["events"][-6:], s["active"], active)
     return good
 
 
@@ -99,5 +134,31 @@ if __name__ == "__main__":
     run("started during a battle", mix[1:3], start="fight")
     run("started in a cutscene", mix[:2], start="slide", expect={"recoveries": 0})
     run("unknown screen", mix[:3], on_frame=popup_shop)
+    def crystals(name, *a, **k):
+        if only is None or any(o in name for o in only):
+            results.append(check_crystals(name, *a, **k))
+
+    def in_battle(game, bot):
+        game.levels, game.i, game.lost, game.thawed, game.fight_time = ["battle"], 0, False, False, 500
+        game.go("fight")
+        game.clock.sleep(5)
+
+    def no_counter(game, bot):
+        game.show_counter = False
+
+    crystals("crystals 1080p", mix[:3], ("done", 60))
+    crystals("crystals marked at 1080p, played at 1440p", mix[:2], ("done", 40), screen=(2560, 1440))
+    crystals("crystals in a small window", mix[:1], ("done", 20), window=Rect(500, 20, 1200, 960))
+    crystals("crystals stopped on the results", mix[1:3], ("done", 20),
+             stop_when=lambda g: g.state == "results" and len(g.queue) == 1)
+    crystals("crystals stopped after the results", mix[1:3], ("done", 20),
+             stop_when=lambda g: g.state == "replay")
+    crystals("crystals stopped on a cutscene", ["battle", "cutscene", "cutscene", "battle"], ("done", 60),
+             stop_when=lambda g: g.state == "slide")
+    crystals("crystals stopped in a battle", mix[1:3], ("pending", None), stop_when=lambda g: g.state == "fight")
+    crystals("crystals not counted yet", mix[:1], ("pending", None), count=False)
+    crystals("crystals started elsewhere", mix[:2], ("no_start", None), start="slide", count=False)
+    crystals("crystals during a battle", mix[:1], ("pending", None), before=in_battle)
+    crystals("crystals not readable", mix[:1], ("unsure", None), before=no_counter)
     print(f"{sum(results)}/{len(results)} passed")
     sys.exit(0 if all(results) else 1)

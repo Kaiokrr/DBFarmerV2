@@ -21,5 +21,6 @@
         {"x": 945, "y": 731},
         {"x": 1045, "y": 731}
     ],
-    "team_anchor": {"x": 1145, "y": 541, "image_size": [81, 29]}
+    "team_anchor": {"x": 1145, "y": 541, "image_size": [81, 29]},
+    "crystal_counter": null
 }

@@ -13,7 +13,9 @@ import threading
 import time
 
 from common import LABELS, REF_H, REF_W, image_folder
-from vision import Detector, Frame, GameWindow, MotionMeter, ScreenGrabber, clip, game_area, write_image
+from digits import SURE, read_number
+from vision import (Detector, Frame, GameWindow, MotionMeter, ScreenGrabber, clip, crop_counter, game_area,
+                    write_image)
 
 logger = logging.getLogger("DBFarmer")
 
@@ -90,6 +92,11 @@ class Farmer:
             "battles": 0, "cutscenes": 0, "defeats": 0, "recoveries": 0, "resolution": "",
             "since": now, "finished": False,
         }
+        self._ended = None                          # when the session stopped
+        self._from_to = [time.strftime("%H:%M"), None]
+        self._battle_times = []                     # seconds, victories only
+        self._crystals = {"start": None, "end": None}
+        self._open_battle = False                   # a battle was started and is not in the totals yet
         self._before_pause = None
         self._events = collections.deque(maxlen=60)
 
@@ -100,12 +107,37 @@ class Farmer:
             data = dict(self._ui)
             data["events"] = list(self._events)
         now = self.clock()
-        active = max(0.0, now - self._started - self._paused_time)
+        active = max(0.0, (self._ended or now) - self._started - self._paused_time)
         levels = data["battles"] + data["cutscenes"]
         data["per_hour"] = round(levels * 3600 / active) if active > 120 and levels else None
         data["in_step"] = now - data["since"]
         data["active"] = active
         return data
+
+    def summary(self) -> dict:
+        """What the session did. See summary_lines() for the text version."""
+        d = self.snapshot()
+        with self._lock:
+            times, start, end = list(self._battle_times), self._crystals["start"], self._crystals["end"]
+        stages = d["battles"] + d["cutscenes"]
+        if not self.config.get("crystal_counter"):
+            state = "off"
+        elif start is None:
+            state = "no_start"
+        elif end is None or end["stages"] != stages:
+            state = "pending"               # the bot has worked since the last count
+        elif start["value"] is None or end["value"] is None:
+            state = "unsure"
+        else:
+            state = "done"
+        return {
+            "stages": stages, "battles": d["battles"], "cutscenes": d["cutscenes"], "defeats": d["defeats"],
+            "recoveries": d["recoveries"], "active": d["active"], "per_hour": d["per_hour"],
+            "average": sum(times) / len(times) if times else None,
+            "from": self._from_to[0], "to": self._from_to[1] or time.strftime("%H:%M"),
+            "crystals": state, "start": start, "end": end,
+            "gain": end["value"] - start["value"] if state == "done" else None,
+        }
 
     def _show(self, title: str = None, detail: str = None, step=False, state: str = "running"):
         """Updates the status. step=False leaves the current step as it is."""
@@ -360,7 +392,10 @@ class Farmer:
 
     def _open_story(self) -> bool:
         self._show("Opening story mode", "Waiting for the Story button", step=None)
-        if not self._wait_and_press("StoryButton", timeout=60):
+        if not self._wait("StoryButton", timeout=60):
+            return False
+        self._read_crystals()
+        if not self._wait_and_press("StoryButton", timeout=20):
             return False
         self._show(detail="Waiting for the Continue button")
         match = self._wait("ContinueButton", *LEVEL, timeout=60)
@@ -374,6 +409,99 @@ class Farmer:
                 return False
         self.event("Story mode opened")
         return True
+
+    # ── Chrono Crystals ────────────────────────────────────────
+
+    def _read_crystals(self):
+        """
+        Reads the counter of the home screen. Two pictures must give the same number. If they do
+        not, the picture is kept without a number: never a wrong one.
+        """
+        counter = self.config.get("crystal_counter")
+        if not counter:
+            return
+        last = value = picture = None
+        for _ in range(6):
+            frame = self._look()
+            story = self._see("StoryButton", frame=frame)
+            crop = story and crop_counter(counter, story, frame, self._story_size())
+            if crop is not None:
+                picture = crop
+                read = read_number(crop)
+                logger.debug(f"Crystals: {read.value} ({read.sure:.2f})")
+                now = read.value if read.sure >= SURE else None
+                if now is not None and now == last:
+                    value = now
+                    break
+                last = now
+            self._sleep(0.25)
+        if picture is None:
+            logger.info("The crystal counter was not found: mark it again in the capture tool")
+            return
+        with self._lock:
+            stages = self._ui["battles"] + self._ui["cutscenes"]
+            slot = "start" if self._crystals["start"] is None else "end"
+            self._crystals[slot] = {"value": value, "picture": picture, "stages": stages, "time": time.strftime("%H:%M")}
+            if slot == "start" and stages:          # first count late in the session: say from when
+                self._crystals["start"]["late"] = True
+        self.event(f"Chrono Crystals: {value:,}" if value is not None else "Chrono Crystals: number not readable")
+
+    def _story_size(self) -> list:
+        h, w = self.detector.images["StoryButton"].shape[:2]
+        return [w, h]
+
+    def count_crystals(self):
+        """After the session: goes to the home screen to read the counter. Never leaves a battle."""
+        self._stop.clear()
+        with self._lock:
+            self._ui["finished"] = False
+        note = ""
+        try:
+            self._show("Counting crystals", "Going to the home screen", step=None)
+            self.window.bring_up()
+            self._sleep(0.5)
+            if self._see("InCombatIndicator", "FinishedPointer"):
+                note = "Finish the battle first, then count"
+            elif self._leave_level() and self._reach_home(tries=10, leave_battle=False):
+                self._read_crystals()
+            else:
+                note = "Open the home screen yourself, then count"
+        except (StopBot, Resumed, EmergencyStop):
+            note = "Count cancelled"
+            self._paused.clear()
+        except Exception as e:
+            logger.exception("Unexpected error")
+            note = f"Unexpected error: {e}"
+        if note:
+            self.event(note)
+        self._show("Stopped", note, step=None, state="stopped")
+        self._stop.set()
+        logger.info("\n" + "\n".join(summary_lines(self.summary())))
+        with self._lock:
+            self._ui["finished"] = True
+
+    def _leave_level(self) -> bool:
+        """Finishes the results screen or the cutscene where the session stopped, to be able to go home."""
+        for _ in range(20):
+            match = self._wait("StoryButton", "NoButton", "StartBattleButton", "RematchButton", *TAPS, "OkBattleButton",
+                               *CUTSCENE, timeout=4, taps=False)      # the screen is black between two levels
+            if match is None or match.key in ("StoryButton", "NoButton", "StartBattleButton"):
+                return True
+            if match.key in CUTSCENE:
+                if not self._cutscene():
+                    return False
+                self._show("Counting crystals", "Going to the home screen", step=None)
+                continue
+            if match.key == "RematchButton":
+                self._open_battle = False
+                match = self._see("OkBattleButton")
+                if match is None:
+                    return True
+            elif match.key == "OkBattleButton" and self._open_battle:
+                self._won()
+            self._click(match.x, match.y)
+            self._sleep(0.8)
+        return False
 
     # ── Cutscene level ─────────────────────────────────────────
 
@@ -445,6 +573,7 @@ class Farmer:
         self._show(detail="Confirming the team", step=3)
         if not self._wait_and_press("ReadyButton", timeout=30):
             return False
+        self._open_battle = True
         self.event("Battle started")
         return self._fight() and self._results(began)
 
@@ -475,10 +604,31 @@ class Farmer:
         self.event("The battle lasts too long", logging.WARNING)
         return False
 
+    def _won(self, began: float = None):
+        """Adds a victory to the totals."""
+        took = ""
+        if began is not None:
+            seconds = self.clock() - began
+            took = f" in {fmt_time(seconds)}"
+            with self._lock:
+                self._battle_times.append(seconds)
+        self._open_battle = False
+        self.event(f"Battle {self._count('battles')} finished{took}")
+
     def _results(self, began: float = None) -> bool:
+        """From the end of the battle to the next level. A victory counts even if the bot is stopped here."""
+        self._open_battle, self._victory = True, False
+        try:
+            return self._collect(began)
+        except (StopBot, Resumed):
+            if self._open_battle and self._victory:
+                self._won(began)
+            raise
+
+    def _collect(self, began: float = None) -> bool:
         """
-        From the end of the battle to the next level. The number of OK and TAP screens changes
-        (level up, missions, rewards), so the bot reacts to what it sees instead of counting.
+        The number of OK and TAP screens changes (level up, missions, rewards), so the bot reacts
+        to what it sees instead of counting.
         """
         self._show("Results", "Collecting rewards", step=5)
         rematches = clicks = taps = 0
@@ -509,7 +659,7 @@ class Farmer:
                 if match is None:
                     return False
                 if not lost:
-                    lost = True
+                    lost, self._open_battle = True, False
                     self._count("defeats")
                     self.event("Lost again: this team may be too weak for the level", logging.WARNING)
 
@@ -522,15 +672,14 @@ class Farmer:
                     continue
                 clicks += 1
                 taps += match.key in TAPS
+                self._victory |= match.key == "OkBattleButton" and not lost     # OK without Rematch
                 self._click(match.x, match.y)
                 self._sleep(0.4)
                 continue
 
             if lost:
                 return True
-            number = self._count("battles")
-            took = f" in {fmt_time(self.clock() - began)}" if began is not None else ""
-            self.event(f"Battle {number} finished{took}")
+            self._won(began)
             return True
         return False
 
@@ -590,20 +739,26 @@ class Farmer:
             self.mouse.key("escape")
         self._sleep(1.2)
 
-    def _to_home(self, tries: int = 15) -> bool:
+    def _to_home(self) -> bool:
         self._show("Going back home", "Looking for the home screen", step=None)
         self.event("Going back to the home screen", logging.WARNING)
+        if self._reach_home():
+            return self._open_story()
+        self.event("Could not reach the home screen", logging.WARNING)
+        return False
+
+    def _reach_home(self, tries: int = 15, leave_battle: bool = True) -> bool:
+        quit_battle = ("QuitBattleButton",) if leave_battle else ()
         for _ in range(tries):
             frame = self._look()
-            match = self._see("StoryButton", "QuitBattleButton", "NoButton", *TAPS, "HomeButton", frame=frame)
+            match = self._see("StoryButton", *quit_battle, "NoButton", *TAPS, "HomeButton", frame=frame)
             if match is None:
                 self._go_back()
                 continue
             if match.key == "StoryButton":
-                return self._open_story()
+                return True
             self._click(match.x, match.y)
             self._sleep(1.2)
-        self.event("Could not reach the home screen", logging.WARNING)
         return False
 
     def _save_shot(self, frame: Frame):
@@ -684,10 +839,10 @@ class Farmer:
         except StopBot:
             pass
         finally:
-            data = self.snapshot()
+            self._ended = self.clock()
+            self._from_to[1] = time.strftime("%H:%M")
             self._show("Stopped", "", step=None, state="stopped")
-            logger.info(f"Stopped after {fmt_time(data['active'])}: {data['battles']} battles, "
-                        f"{data['cutscenes']} cutscenes, {data['defeats']} defeats, {data['recoveries']} recoveries")
+            logger.info("\n" + "\n".join(summary_lines(self.summary())))
             with self._lock:
                 self._ui["finished"] = True
 
@@ -702,3 +857,30 @@ def fmt_time(seconds: float) -> str:
     seconds = int(max(0, seconds))
     h, m, s = seconds // 3600, seconds % 3600 // 60, seconds % 60
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def crystal_text(s: dict) -> str:
+    """The crystal line of the summary."""
+    if s["crystals"] == "done":
+        since = f", since {s['start']['time']}" if s["start"].get("late") else ""
+        return f"{s['gain']:+,} ({s['start']['value']:,} to {s['end']['value']:,}{since})"
+    return {"off": "not counted, mark the counter in the capture tool",
+            "no_start": "not counted, start the bot from the home screen",
+            "pending": "not counted yet",
+            "unsure": "the number could not be read"}[s["crystals"]]
+
+
+def summary_lines(s: dict) -> list:
+    """The session summary, for the console and the log."""
+    line = "=" * 58
+    rows = [("Story stages", str(s["stages"])), ("  Battles won", str(s["battles"])), ("  Cutscenes", str(s["cutscenes"])),
+            ("Chrono Crystals", crystal_text(s)),
+            ("Stages per hour", str(s["per_hour"] or "-")),
+            ("Average battle", fmt_time(s["average"]) if s["average"] else "-"),
+            ("Defeats", str(s["defeats"])), ("Recoveries", str(s["recoveries"]))]
+    return [line, f"  Session summary: {s['from']} to {s['to']}, ran for {fmt_time(s['active'])}", line,
+            *(f"  {name:<18}{value}" for name, value in rows), line]

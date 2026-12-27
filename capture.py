@@ -26,28 +26,24 @@ import common
 import updater
 from common import AUTHOR, BUTTONS, CONFIG_PATH, DEFAULT_CONFIG, PROJECT_URL, REF_H, REF_W
 from ui import (Background, EDGE, GREEN, INK, LINE, MUTED, ORANGE, PANEL, PICKED, TEXT, WELL, Theme, app_icon, bolt_image,
-                button, link)
-from vision import (Detector, Frame, GameWindow, ScreenGrabber, clip, game_area, load_meta, read_image,
-                    save_meta, write_image)
+                button, link, to_photo)
+from digits import SURE, read_number
+from vision import (Detector, Frame, GameWindow, Rect, ScreenGrabber, clip, crop_counter, game_area, load_meta, mark_counter,
+                    read_image, save_meta, write_image)
 
 POSITIONS = {
     "slots": ("Team slots", "The six characters the bot selects before a battle. Open the team screen, then click them "
                             "in order: first row, then second row."),
     "skip":  ("Skip button", "Where the bot clicks to skip a cutscene when it does not recognise the button. "
                              "Open a cutscene, then click on Skip."),
+    "crystals": ("Crystal counter", "Your number of Chrono Crystals on the game's home screen. The bot reads it before and after "
+                                    "a session to tell you how many you earned."),
 }
+COUNTER_PICTURE = "crystals.png"
 
 
 def percent(score: float) -> str:
     return f"{int(score * 100)}%"        # rounded down: 74.6% must not look like the 75% it misses
-
-
-def to_photo(bgr, max_w: int, max_h: int, grow: float = 1.6):
-    h, w = bgr.shape[:2]
-    k = min(max_w / w, max_h / h, grow)
-    size = (max(1, round(w * k)), max(1, round(h * k)))
-    out = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
-    return ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB)))
 
 
 # ─────────────────────────────────────────────────────────────
@@ -164,6 +160,7 @@ class CaptureApp:
         self.launch = self.updated = False
         self.release = None
         self.picture = None
+        self.crystals_missing = False       # the last test did not find the home screen
 
         self.root = root = tk.Tk()
         self.t = Theme(root)
@@ -226,7 +223,7 @@ class CaptureApp:
 
         self.rows, group = {}, None
         items = [(key, spec[1], spec[2]) for key, spec in BUTTONS.items()]
-        items += [(key, spec[0], "Click positions") for key, spec in POSITIONS.items()]
+        items += [(key, spec[0], "Session summary" if key == "crystals" else "Click positions") for key, spec in POSITIONS.items()]
         for key, label, section in items:
             if section != group:
                 group = section
@@ -300,10 +297,12 @@ class CaptureApp:
             return {}
 
     def _is_default(self, key: str) -> bool:
-        name = "team_slots" if key == "slots" else "skip_position"
+        name = {"slots": "team_slots", "skip": "skip_position", "crystals": "crystal_counter"}[key]
         return self.config.get(name) == DEFAULT_CONFIG[name]
 
     def _row_state(self, key: str):
+        if key == "crystals":
+            return ("Not marked", MUTED) if self._is_default(key) else ("Marked", GREEN)
         if key in POSITIONS:
             return ("Default", MUTED) if self._is_default(key) else ("Measured", GREEN)
         if key in self.detector.missing:
@@ -339,6 +338,8 @@ class CaptureApp:
         self.test_button.config(text="Test on screen", state="normal" if saved or not is_button else "disabled")
         self.test_button.box.pack_forget()
         self.remove_button.box.pack_forget()
+        if key == "crystals":
+            return self._select_crystals()
         if is_button:
             self.test_button.box.pack(side="left", padx=self.t.px(10))
         if saved or (not is_button and not self._is_default(key)):
@@ -362,6 +363,31 @@ class CaptureApp:
         self._draw_well()
         self._say_result(key)
 
+    def _select_crystals(self):
+        marked = not self._is_default("crystals")
+        self.capture_button.config(text="Mark again" if marked else "Mark on screen")
+        self.picture = read_image(os.path.join(self.folder, COUNTER_PICTURE)) if marked else None
+        if marked:
+            self.test_button.box.pack(side="left", padx=self.t.px(10))
+            self.remove_button.config(text="Delete")
+            self.remove_button.box.pack(side="left")
+        self.fact_left.config(text="Last picture of the counter" if self.picture is not None else "")
+        self.fact_right.config(text="")
+        self._draw_well()
+        if not marked:
+            self._say(title="Optional", hint="Open the game's home screen, click Mark on screen, then drag a box around the number.")
+        elif self.crystals_missing:
+            self._say(title="The home screen was not found", hint="Open the game's home screen, where the Story button is, then test again.")
+        else:
+            read = read_number(self.picture)
+            if read.value is not None and read.sure >= SURE:
+                self._say(f"{read.value:,}", GREEN, "This is what the bot reads",
+                          "If it is not your number, mark it again: leave out the crystal icon and leave a little room around the digits.")
+            else:
+                self._say(title="The bot cannot read this number for sure",
+                          hint="Mark it again: leave out the crystal icon and leave a little room around the digits. "
+                               "If it still fails, the summary shows the two pictures instead of a number.")
+
     def _show_row(self, key):
         self.root.update_idletasks()
         row, canvas = self.rows[key][0], self.scroll
@@ -379,13 +405,13 @@ class CaptureApp:
         w, h, key = c.winfo_width(), c.winfo_height(), self.selected
         if w < 20:
             return
-        if key in POSITIONS:
+        if key in POSITIONS and key != "crystals":
             self._draw_positions(c, w, h, key)
         elif self.picture is not None:
-            self.shown = to_photo(self.picture, w - self.t.px(40), h - self.t.px(30))
+            self.shown = to_photo(self.picture, w - self.t.px(40), h - self.t.px(30), 2.5 if key == "crystals" else 1.6)
             c.create_image(w // 2, h // 2, image=self.shown)
         else:
-            c.create_text(w // 2, h // 2, text="No image yet", fill=MUTED, font=self.t.body(15))
+            c.create_text(w // 2, h // 2, text="Not marked yet" if key == "crystals" else "No image yet", fill=MUTED, font=self.t.body(15))
 
     def _draw_positions(self, c, w, h, key):
         """The clicks, placed on an outline of the game."""
@@ -468,6 +494,8 @@ class CaptureApp:
 
     def _capture(self):
         key = self.selected
+        if key == "crystals":
+            return self._mark_crystals()
         if key in POSITIONS:
             return self._measure(key)
 
@@ -523,6 +551,44 @@ class CaptureApp:
             Picker(self, shot, monitor, text, done, points=6 if key == "slots" else 1)
         self._with_screen(show)
 
+    def _mark_crystals(self):
+        def show(shot, monitor, rect):
+            frame = self._frame(shot, monitor, rect)
+            story = self.detector.find("StoryButton", frame)
+            if story is None:
+                self.root.deiconify()
+                messagebox.showinfo("DBFarmer", "The Story button was not found. Open the game's home screen, then try again.")
+                return
+
+            def done(area):
+                self.root.deiconify()
+                if area is None:
+                    return
+                x0, y0, x1, y1 = area
+                h, w = self.detector.images["StoryButton"].shape[:2]
+                place = Rect(monitor.left + x0, monitor.top + y0, x1 - x0, y1 - y0)
+                self._write_config({"crystal_counter": mark_counter(place, story, frame, [w, h])})
+                write_image(os.path.join(self.folder, COUNTER_PICTURE), shot[y0:y1, x0:x1])
+                self.crystals_missing = False
+                self._select("crystals")
+            Picker(self, shot, monitor, "Drag a box around your number of Chrono Crystals, without the icon. Esc to cancel.", done)
+        self._with_screen(show)
+
+    def _test_crystals(self):
+        def run(shot, monitor, rect):
+            frame = self._frame(shot, monitor, rect)
+            story = self.detector.find("StoryButton", frame)
+            crop = None
+            if story:
+                h, w = self.detector.images["StoryButton"].shape[:2]
+                crop = crop_counter(self.config["crystal_counter"], story, frame, [w, h])
+            self.crystals_missing = crop is None
+            if crop is not None:
+                write_image(os.path.join(self.folder, COUNTER_PICTURE), crop)
+            self.root.deiconify()
+            self._select("crystals")
+        self._with_screen(run)
+
     def _write_config(self, changes: dict):
         data = self._user_config() or dict(self.config)
         data.update(changes)
@@ -548,6 +614,8 @@ class CaptureApp:
         self._with_screen(run)
 
     def _test_one(self):
+        if self.selected == "crystals":
+            return self._test_crystals()
         self._test([self.selected])
 
     def _test_all(self):
@@ -594,7 +662,13 @@ class CaptureApp:
 
     def _remove(self):
         key = self.selected
-        if key in POSITIONS:
+        if key == "crystals":
+            self._write_config({"crystal_counter": None})
+            try:
+                os.remove(os.path.join(self.folder, COUNTER_PICTURE))
+            except OSError:
+                pass
+        elif key in POSITIONS:
             names = ("team_slots", "team_anchor") if key == "slots" else ("skip_position",)
             self._write_config({n: DEFAULT_CONFIG[n] for n in names})
         else:

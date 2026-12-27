@@ -8,9 +8,13 @@ import os
 import sys
 import tempfile
 
+import cv2
+import numpy as np
+
 from fake_game import RAW, background
 import common
 from common import APP_DIR, DEFAULT_CONFIG
+from digits import SURE, read_number
 from vision import Detector, Frame, pick_window
 
 logging.getLogger("DBFarmer").setLevel(logging.CRITICAL)
@@ -67,6 +71,22 @@ def test_lookalikes():
                 seen = [k for k in group if detector.find(k, frame)]
                 hidden = dim < 1 and shown not in ("DemoCheckmark", "DemoChecked", "SkipButton", "StorySlide")
                 assert seen == ([] if hidden else [shown]), (shown, dim, seen)
+
+
+def counter(text, x=14, width=190):
+    img = (background(44, width, 3) // 4).astype(np.uint8)
+    for color, thick in (((0, 0, 0), 5), ((255, 255, 255), 2)):
+        cv2.putText(img, text, (x, 32), cv2.FONT_HERSHEY_DUPLEX, 0.9, color, thick, cv2.LINE_AA)
+    return img
+
+
+def test_numbers():
+    for text in ("7", "45", "980", "1,234", "12,340", "67,890", "105,999", "30000"):
+        read = read_number(counter(text))
+        assert read.value == int(text.replace(",", "")) and read.sure >= SURE, (text, read)
+    # Nothing to read, or a number cut by the edge: the bot must not be sure
+    for picture in (counter(""), counter("Kaio"), counter("12,340", x=-9), counter("12,340", width=90), counter("", width=9)):
+        assert read_number(picture).sure < SURE, read_number(picture)
 
 
 def shipped_images():

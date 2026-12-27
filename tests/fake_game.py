@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import APP_DIR, BUTTONS          # noqa: E402
 from vision import Rect, read_image          # noqa: E402
 
+COUNTER = (350, 22, 150, 44)        # x, y, w, h of the crystal counter on the home screen, 1080p
+
 RAW = {k: read_image(os.path.join(APP_DIR, "images", v[0])) for k, v in BUTTONS.items()}
 
 
@@ -48,6 +50,7 @@ class Game:
         self.screen = Rect(0, 0, *screen)
         self.win = window or Rect(0, 0, *screen)
         self.k = self.win.height / 1080 * scale
+        self.show_counter = True
         self.levels, self.i = list(levels), 0
         self.rng = np.random.default_rng(seed)
         self.lose_clicks, self.taps, self.demo_on = lose_clicks, taps, demo_on
@@ -55,6 +58,7 @@ class Game:
         self.corner = False
         self.clicks, self.bad, self.history = [], [], []
         self.finished = 0
+        self.crystals = 9480
         self.fight_time, self.lost, self.thawed = 40, False, False
         self.go(start)
 
@@ -77,6 +81,7 @@ class Game:
         if won:
             self.i += 1
             self.finished += 1
+            self.crystals += 20 * (self.finished > 0)
         kind = self.level()
         self.go("end" if kind == "end" else "slide" if kind == "cutscene" else "prepare")
 
@@ -112,6 +117,13 @@ class Game:
         if now < self.ready_at:
             game[:] = 0
         items = self.items()
+        if self.state == "home" and now >= self.ready_at and self.show_counter:
+            x, y, w, h = [int(v * H / 1080) for v in COUNTER]
+            game[y:y + h, x - h:x + w] = game[y:y + h, x - h:x + w] // 4
+            cv2.circle(game, (x - h // 2, y + h // 2), h // 3, (230, 120, 255), -1)
+            for color, thick in (((0, 0, 0), 5), ((255, 255, 255), 2)):
+                cv2.putText(game, f"{self.crystals:,}", (x + int(12 * H / 1080), y + int(h * .72)), cv2.FONT_HERSHEY_DUPLEX,
+                            0.9 * H / 1080, color, max(1, round(thick * H / 1080)), cv2.LINE_AA)
         popup = self.state in ("replay", "skip?", "quit?")
         if self.state == "fight":
             if self.level() != "freeze" or self.thawed:
@@ -183,6 +195,9 @@ class Game:
             self.ready_at = self.clock() + 0.8
             if not self.queue: self.go("replay")
         elif s == "replay" and key == "YesButton": self.next_level()
+        elif s == "replay" and key == "NoButton":
+            self.next_level()
+            self.go("continue")
         elif s == "slide" and key == "SkipButton": self.go("skip?", 0.3)
         elif s == "skip?" and key == "YesButton": self.next_level()
         elif s == "skip?" and key == "NoButton": self.go("slide")

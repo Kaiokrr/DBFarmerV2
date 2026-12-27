@@ -59,6 +59,9 @@ DEFAULT_CONFIG = {
     # Where legendspointer.png sits when the slots above are right. The bot finds it
     # on screen and places the slots around it. image_size ties it to one capture.
     "team_anchor": {"x": 1145, "y": 541, "image_size": [81, 29]},
+    # Where the number of Chrono Crystals is on the home screen, measured from the Story
+    # button. Written by the capture tool. null: the bot does not count them.
+    "crystal_counter": None,
 }
 
 logger = logging.getLogger("DBFarmer")

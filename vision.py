@@ -230,6 +230,30 @@ def game_area(rect: Rect, mode: str = "center") -> Rect:
     return Rect(rect.left + (rect.width - wide) // 2, rect.top, wide, rect.height)
 
 
+def mark_counter(area: Rect, story: Match, frame, image_size) -> dict:
+    """Remembers where an area (absolute pixels) is, seen from the Story button."""
+    return {"dx": area.left - story.x, "dy": area.top - story.y, "w": area.width, "h": area.height,
+            "scale": round(story.scale, 4), "game_height": frame.h, "image_size": list(image_size)}
+
+
+def crop_counter(counter, story: Match, frame, image_size):
+    """The picture of the counter, on this screen. None if it was marked with another Story image."""
+    try:
+        if list(counter["image_size"]) != list(image_size):
+            return None
+        k = story.scale / counter["scale"]
+        exact = frame.h / counter["game_height"]        # more precise, when the window only changed size
+        k = exact if abs(exact / k - 1) < 0.06 else k
+        x = round(story.x - frame.left + counter["dx"] * k)
+        y = round(story.y - frame.top + counter["dy"] * k)
+        w, h = round(counter["w"] * k), round(counter["h"] * k)
+    except (KeyError, TypeError, ZeroDivisionError):
+        return None
+    if x < 0 or y < 0 or w < 8 or h < 8 or x + w > frame.w or y + h > frame.h:
+        return None
+    return frame.bgr[y:y + h, x:x + w].copy()
+
+
 # ─────────────────────────────────────────────────────────────
 #  FRAME
 # ─────────────────────────────────────────────────────────────

@@ -1,4 +1,5 @@
 * text=auto
 *.bat text eol=crlf
 *.png binary
+*.npz binary
 images/shipped.json text eol=lf

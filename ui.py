@@ -17,9 +17,10 @@ import tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
 
+import cv2
 from PIL import Image, ImageDraw, ImageTk
 
-from bot import STEPS, fmt_time
+from bot import STEPS, fmt_time, plural
 import updater
 from common import AUTHOR, AUTHOR_URL, VERSION
 
@@ -133,6 +134,15 @@ def link(parent, theme: Theme, text: str, url: str, size: int = 12) -> tk.Label:
     return label
 
 
+def to_photo(bgr, max_w: int, max_h: int, grow: float = 1.6) -> ImageTk.PhotoImage:
+    """A screenshot, resized to fit."""
+    h, w = bgr.shape[:2]
+    k = min(max_w / w, max_h / h, grow)
+    size = (max(1, round(w * k)), max(1, round(h * k)))
+    out = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+    return ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB)))
+
+
 def shorten(text: str, font, width: int) -> str:
     if font.measure(text) <= width:
         return text
@@ -240,8 +250,10 @@ class Overlay:
         self.mini = tk.Frame(root, bg=PANEL)
         self.work = Background(root)
         self._build_full()
+        self._build_summary()
         self._build_offer()
         self._build_mini()
+        self._summary_shown = False
         self._compact = False
         self._layout()
         root.geometry(f"+{self.t.px(12)}+{self.t.px(12)}")
@@ -345,6 +357,58 @@ class Overlay:
         for w in (f, words, self.mini_title, self.mini_count, self.mini_dot):
             self._draggable(w)
 
+    def _build_summary(self):
+        """Shown when a session ends, between the title bar and the footer."""
+        t = self.t
+        pad = t.px(16)
+        f = self.sum = tk.Frame(self.full, bg=INK)
+        tk.Label(f, text="Session summary", fg=TEXT, bg=INK, font=t.head(23), anchor="w").pack(fill="x", padx=pad, pady=(t.px(16), 0))
+        self.sum_when = tk.Label(f, fg=MUTED, bg=INK, font=t.body(13), anchor="w")
+        self.sum_when.pack(fill="x", padx=pad, pady=(t.px(2), t.px(12)))
+        tk.Frame(f, bg=LINE, height=1).pack(fill="x", padx=pad)
+
+        top = tk.Frame(f, bg=INK)
+        top.pack(fill="x", padx=pad, pady=t.px(8))
+        self.sum_stages = tk.Label(top, fg=ORANGE, bg=INK, font=t.head(52), padx=0, pady=0)
+        self.sum_stages.pack(side="left", padx=(0, t.px(12)))
+        words = tk.Frame(top, bg=INK)
+        words.pack(side="left", fill="x")
+        self.sum_word = tk.Label(words, fg=TEXT, bg=INK, font=t.head(17), anchor="w", pady=0)
+        self.sum_word.pack(fill="x")
+        self.sum_split = tk.Label(words, fg=MUTED, bg=INK, font=t.body(13), anchor="w", justify="left", pady=0)
+        self.sum_split.pack(fill="x")
+        tk.Frame(f, bg=LINE, height=1).pack(fill="x", padx=pad)
+
+        table = tk.Frame(f, bg=INK)
+        table.pack(fill="x", padx=pad, pady=(t.px(10), 0))
+        table.columnconfigure(1, weight=1)
+        tk.Label(table, text="Chrono Crystals", fg=TEXT, bg=INK, font=t.body(13), anchor="w", padx=0).grid(row=0, column=0, sticky="w")
+        self.sum_crystals = tk.Label(table, bg=INK, anchor="e", padx=0)
+        self.sum_crystals.grid(row=0, column=1, sticky="e")
+        self.sum_crystal_note = tk.Label(table, fg=MUTED, bg=INK, font=t.body(12), anchor="w", justify="left",
+                                         wraplength=t.px(326), padx=0)
+        self.sum_crystal_note.grid(row=1, column=0, columnspan=2, sticky="w")
+        self.sum_pictures = tk.Frame(table, bg=INK)
+        self.sum_pictures.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.sum_values = {}
+        for i, (key, label) in enumerate((("per_hour", "Stages per hour"), ("average", "Average battle"),
+                                          ("defeats", "Defeats"), ("recoveries", "Recoveries"))):
+            gap = (t.px(8) if i == 0 else t.px(2), t.px(1))
+            tk.Label(table, text=label, fg=TEXT, bg=INK, font=t.body(13), padx=0).grid(row=3 + i, column=0, sticky="w", pady=gap)
+            value = tk.Label(table, fg=TEXT, bg=INK, font=t.head(16), padx=0)
+            value.grid(row=3 + i, column=1, sticky="e", pady=gap)
+            self.sum_values[key] = value
+
+        actions = tk.Frame(f, bg=INK)
+        actions.pack(side="bottom", fill="x", padx=pad, pady=(0, t.px(12)))
+        actions.columnconfigure(0, weight=2, uniform="a")
+        actions.columnconfigure(1, weight=1, uniform="a")
+        actions.rowconfigure(1, minsize=t.px(42))
+        self.count_button = button(actions, t, "Count crystals", self._count_crystals, "line")
+        self.again_button = button(actions, t, "Start again", self.start, "main")
+        self.again_button.box.grid(row=1, column=0, sticky="nsew", padx=(0, t.px(8)))
+        button(actions, t, "Close", self.close, "line").box.grid(row=1, column=1, sticky="nsew")
+
     def _build_offer(self):
         """The update page. It covers everything between the title bar and the footer."""
         t = self.t
@@ -401,6 +465,65 @@ class Overlay:
     def start(self):
         self.bot = self._make_bot()
         self._thread = threading.Thread(target=self.bot.run, name="bot", daemon=True)
+        self._thread.start()
+
+    # ── Summary ────────────────────────────────────────────────
+
+    def _show_summary(self, on: bool):
+        if on == self._summary_shown:
+            return
+        self._summary_shown = on
+        if not on:
+            self.sum.place_forget()
+            return
+        s, t, note = self.bot.summary(), self.t, self.bot.snapshot()["detail"]
+        self.sum_when.config(text=f"{s['from']} to {s['to']}, ran for {fmt_time(s['active'])}")
+        self.sum_stages.config(text=str(s["stages"]))
+        self.sum_word.config(text="story stage done" if s["stages"] == 1 else "story stages done")
+        self.sum_split.config(text=f"{plural(s['battles'], 'battle')} won, {plural(s['cutscenes'], 'cutscene')}")
+        self.sum_values["per_hour"].config(text=str(s["per_hour"] or "–"))
+        self.sum_values["average"].config(text=fmt_time(s["average"]) if s["average"] else "–")
+        self.sum_values["defeats"].config(text=str(s["defeats"]))
+        self.sum_values["recoveries"].config(text=str(s["recoveries"]))
+
+        state, start, end = s["crystals"], s["start"], s["end"]
+        value, color, font, text = "Not counted", MUTED, t.body(13), ""
+        if state == "done":
+            value, color, font = f"{s['gain']:+,}", GREEN if s["gain"] > 0 else TEXT, t.head(24)
+            text = f"{start['value']:,} before, {end['value']:,} now" + (f". Counted from {start['time']}" if start.get("late") else "")
+        elif state == "pending":
+            text = note or "Count crystals goes to the home screen to read them"
+        elif state == "unsure":
+            value, text = "Not readable", "The number was not clear enough. Before and now:"
+        elif state == "no_start":
+            text = "Start the bot from the game's home screen to count them"
+        else:
+            text = "To count them, mark the counter once in the capture tool"
+        self.sum_crystals.config(text=value, fg=color, font=font)
+        self.sum_crystal_note.config(text=text)
+        for old in self.sum_pictures.winfo_children():
+            old.destroy()
+        self._sum_photos = []
+        if state == "unsure":
+            for one in (start, end):
+                self._sum_photos.append(to_photo(one["picture"], t.px(150), t.px(34)))
+                tk.Label(self.sum_pictures, image=self._sum_photos[-1], bg=INK, bd=0).pack(side="left", padx=(0, t.px(12)), pady=(t.px(4), 0))
+        else:                                       # a frame does not shrink by itself once it is empty
+            self.sum_pictures.config(height=1, width=1)
+
+        if state == "pending":
+            self.count_button.box.grid(row=0, column=0, columnspan=2, sticky="nsew", pady=(0, t.px(8)))
+        else:
+            self.count_button.box.grid_forget()
+        self.sum.place(x=0, y=t.px(40), relwidth=1, relheight=1, height=-t.px(40 + 34))
+        self.sum.lift()
+        if self._offering:
+            self.offer.lift()
+
+    def _count_crystals(self):
+        if not self._finished():
+            return
+        self._thread = threading.Thread(target=self.bot.count_crystals, name="count", daemon=True)
         self._thread.start()
 
     # ── Updates ────────────────────────────────────────────────
@@ -557,6 +680,7 @@ class Overlay:
                 self.offer_note.config(text=f"Without an answer, farming starts in {left:.0f} s.", fg=MUTED)
         d, t = self.bot.snapshot() if self.bot else self._idle, self.t
         finished = self.bot is not None and self._finished()
+        self._show_summary(finished)
         state = "stopped" if finished else d["state"]
         paused = state == "paused"
 
