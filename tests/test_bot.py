@@ -117,6 +117,7 @@ if __name__ == "__main__":
     run("defeat then rematch", ["defeat", "cutscene"], expect={"battles": 1, "defeats": 1, "recoveries": 0})
     run("defeat with only a rematch button", ["defeat!", "cutscene"], expect={"battles": 1, "defeats": 1, "recoveries": 0})
     run("victories offer a rematch", ["battle", "battle"], taps=(0, 0), expect={"battles": 2, "defeats": 0, "recoveries": 0})
+    run("victory whose end was missed", ["battle", "cutscene"], banner=False, expect={"battles": 1, "defeats": 0, "recoveries": 0})
     run("frozen battle", ["freeze", "cutscene"])
     run("window minimized", mix[:3], on_frame=minimize_once)
     run("emergency corner", mix[:2], on_sleep=corner_then_resume)

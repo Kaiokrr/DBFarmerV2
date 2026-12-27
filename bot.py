@@ -96,6 +96,7 @@ class Farmer:
         self._battle_times = []                     # seconds, victories only
         self._crystals = {"start": None, "end": None}
         self._open_battle = False                   # a battle was started and is not in the totals yet
+        self._just_ended = False                    # the end of the battle was seen, its first screen comes next
         self._before_pause = None
         self._events = collections.deque(maxlen=60)
 
@@ -578,6 +579,7 @@ class Farmer:
             frame = self._look()
             end = self._see("FinishedPointer", frame=frame)
             if end:
+                self._just_ended = True
                 self._click(end.x, end.y)
                 return True
             # The banner can be missed: the results screen, seen twice in a row, counts too
@@ -622,11 +624,14 @@ class Farmer:
         The number of OK and TAP screens changes (level up, missions, rewards), so the bot reacts
         to what it sees instead of counting.
 
-        The game also offers Rematch after a victory, next to OK: OK always goes first. After a
-        defeat, OK leads back to the same level and the main loop plays it again. Rematch is only
-        used when the game offers nothing else.
+        Defeat or victory: Rematch on the very first screen after the battle is a defeat, and the bot
+        plays it again. The last screen of a victory has a Rematch button too: from the second
+        screen on, or if the end of the battle was missed, OK always goes first.
         """
         self._show("Results", "Collecting rewards", step=5)
+        first_screen, self._just_ended = self._just_ended, False
+        if first_screen:
+            self._sleep(2.0)            # time for all the buttons to appear
         rematches = clicks = taps = 0
         lost = None                     # not known until the first screen
         last_seen, alone_since = self.clock(), None
@@ -641,7 +646,13 @@ class Farmer:
                 continue
             last_seen = self.clock()
 
-            if match.key == "RematchButton":
+            defeat = None
+            if first_screen:
+                first_screen = False
+                defeat = match if match.key == "RematchButton" else self._see("RematchButton", frame=frame)
+            if defeat and rematches < self.config["max_rematches"]:
+                match = defeat
+            elif match.key == "RematchButton":
                 alone_since = alone_since or self.clock()
                 if self.clock() - alone_since < 4:      # OK may still be on its way
                     self._sleep(0.4)
@@ -650,13 +661,19 @@ class Farmer:
                     self.event("Lost too many times: this team may be too weak for the level", logging.WARNING)
                     self._open_battle = False
                     return False
+
+            if match.key == "RematchButton":
                 rematches += 1
                 self._count("defeats")
                 self.event("Defeat, rematch")
+                self._save_shot(frame, "defeat")
                 if not (self._press(match) and self._fight()):
                     return False
                 self._show("Results", "Collecting rewards", step=5)
                 lost, last_seen, alone_since = None, self.clock(), None
+                first_screen, self._just_ended = self._just_ended, False
+                if first_screen:
+                    self._sleep(2.0)
                 continue
             alone_since = None
 
@@ -714,6 +731,7 @@ class Farmer:
         if key == "InCombatIndicator":
             return (self._fight() and self._results()) or self._to_home()
         if key == "FinishedPointer":
+            self._just_ended = True
             self._click(match.x, match.y)
             return self._results() or self._to_home()
         if key in ("RematchButton", "OkBattleButton"):
@@ -764,12 +782,12 @@ class Farmer:
             self._sleep(1.2)
         return False
 
-    def _save_shot(self, frame: Frame):
-        """Keeps a picture of what blocks the bot, next to the log: useful in a bug report."""
+    def _save_shot(self, frame: Frame, why: str = "stuck"):
+        """Keeps a picture of the screen next to the log: useful in a bug report."""
         for handler in logger.handlers:
             path = getattr(handler, "baseFilename", None)
             if path:
-                name = os.path.join(os.path.dirname(path), time.strftime("stuck_%Y-%m-%d_%H-%M-%S.png"))
+                name = os.path.join(os.path.dirname(path), time.strftime(f"{why}_%Y-%m-%d_%H-%M-%S.png"))
                 if write_image(name, frame.bgr):
                     logger.info(f"Screenshot saved: {name}")
                 return

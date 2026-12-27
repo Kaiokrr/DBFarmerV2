@@ -66,7 +66,7 @@ Everything is in `config.json`.
 | `loop_delay` | `1.0` | Time between two looks at the screen during a battle, in seconds |
 | `anti_stuck_delay` | `60` | Seconds without any movement in a battle before the bot steps in. `0` turns it off |
 | `combat_timeout` | `600` | Longest battle, in seconds |
-| `max_rematches` | `2` | After a defeat, how many times to press Rematch when the game offers no OK button |
+| `max_rematches` | `2` | Rematches after a defeat before leaving the results screen |
 | `search_area` | `center` | `center` looks only at the game in the middle of the window, `full` looks everywhere |
 | `overlay_enabled` | `true` | Shows the overlay |
 | `pause_key` | `F8` | Pause key, from `F1` to `F12` |

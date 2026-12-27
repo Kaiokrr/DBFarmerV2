@@ -174,6 +174,7 @@ def setup_logging(console_level: str = "INFO", to_file: bool = True) -> str | No
     logger.addHandler(file_handler)
     _prune(folder, "*.log", KEEP_LOGS)
     _prune(folder, "stuck_*.png", KEEP_SHOTS)
+    _prune(folder, "defeat_*.png", KEEP_SHOTS)
     return path
 
 

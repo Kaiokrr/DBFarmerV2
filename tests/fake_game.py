@@ -44,12 +44,12 @@ class Game:
     """
 
     def __init__(self, levels, screen=(1920, 1080), window=None, clock=None, scale=1.0, lose_clicks=0.0, taps=(1, 2),
-                 demo_on=False, seed=0, start="home"):
+                 demo_on=False, seed=0, start="home", banner=True):
         self.clock = clock or Clock()
         self.screen = Rect(0, 0, *screen)
         self.win = window or Rect(0, 0, *screen)
         self.k = self.win.height / 1080 * scale
-        self.show_counter = True
+        self.show_counter, self.banner = True, banner
         self.levels, self.i = list(levels), 0
         self.rng = np.random.default_rng(seed)
         self.lose_clicks, self.taps, self.demo_on = lose_clicks, taps, demo_on
@@ -205,6 +205,7 @@ class Game:
         elif s == "defeat" and key == "RematchButton":
             self.levels[self.i] = "battle"; self.lost = False; self.go("fight", 2)
         elif s == "defeat":
+            self.bad.append("left after a defeat instead of a rematch")
             self.levels[self.i] = "battle"
             self.next_level(won=False)
         elif s == "results" and key == "RematchButton":
@@ -228,7 +229,11 @@ class Game:
 
     def tick(self):
         if self.state == "fight" and self.clock() > self.ready_at + self.fight_time and (self.level() != "freeze" or self.thawed):
-            self.go("banner", 0.5)
+            if self.banner:
+                self.go("banner", 0.5)
+            else:                       # everything went so fast that only the last screen is left
+                self.go("results", 0.5)
+                self.queue = ["ok"]
 
     def key(self, name):
         if self.state == "fight":
