@@ -14,8 +14,7 @@ import time
 
 from common import LABELS, REF_H, REF_W, image_folder
 from digits import SURE, read_number
-from vision import (Detector, Frame, GameWindow, MotionMeter, ScreenGrabber, clip, crop_counter, game_area,
-                    write_image)
+from vision import Detector, Frame, GameWindow, MotionMeter, ScreenGrabber, clip, game_area, write_image
 
 logger = logging.getLogger("DBFarmer")
 
@@ -120,10 +119,10 @@ class Farmer:
         with self._lock:
             times, start, end = list(self._battle_times), self._crystals["start"], self._crystals["end"]
         stages = d["battles"] + d["cutscenes"]
-        if not self.config.get("crystal_counter"):
+        if "CrystalPlus" not in self.detector.images:
             state = "off"
         elif start is None:
-            state = "no_start"
+            state = "not_found" if self._crystals.get("lost") else "no_start"
         elif end is None or end["stages"] != stages:
             state = "pending"               # the bot has worked since the last count
         elif start["value"] is None or end["value"] is None:
@@ -417,14 +416,13 @@ class Farmer:
         Reads the counter of the home screen. Two pictures must give the same number. If they do
         not, the picture is kept without a number: never a wrong one.
         """
-        counter = self.config.get("crystal_counter")
-        if not counter:
+        if "CrystalPlus" not in self.detector.images:
             return
         last = value = picture = None
         for _ in range(6):
             frame = self._look()
             story = self._see("StoryButton", frame=frame)
-            crop = story and crop_counter(counter, story, frame, self._story_size())
+            crop = self.detector.counter(frame, story)[0] if story else None
             if crop is not None:
                 picture = crop
                 read = read_number(crop)
@@ -436,7 +434,8 @@ class Farmer:
                 last = now
             self._sleep(0.25)
         if picture is None:
-            logger.info("The crystal counter was not found: mark it again in the capture tool")
+            self._crystals["lost"] = True
+            logger.info("The crystal counter was not found on the home screen")
             return
         with self._lock:
             stages = self._ui["battles"] + self._ui["cutscenes"]
@@ -445,10 +444,6 @@ class Farmer:
             if slot == "start" and stages:          # first count late in the session: say from when
                 self._crystals["start"]["late"] = True
         self.event(f"Chrono Crystals: {value:,}" if value is not None else "Chrono Crystals: number not readable")
-
-    def _story_size(self) -> list:
-        h, w = self.detector.images["StoryButton"].shape[:2]
-        return [w, h]
 
     def count_crystals(self):
         """After the session: goes to the home screen to read the counter. Never leaves a battle."""
@@ -464,6 +459,8 @@ class Farmer:
                 note = "Finish the battle first, then count"
             elif self._leave_level() and self._reach_home(tries=10, leave_battle=False):
                 self._read_crystals()
+                if self.summary()["crystals"] == "pending":
+                    note = "The crystal counter was not found"
             else:
                 note = "Open the home screen yourself, then count"
         except (StopBot, Resumed, EmergencyStop):
@@ -483,7 +480,7 @@ class Farmer:
     def _leave_level(self) -> bool:
         """Finishes the results screen or the cutscene where the session stopped, to be able to go home."""
         for _ in range(20):
-            match = self._wait("StoryButton", "NoButton", "StartBattleButton", "RematchButton", *TAPS, "OkBattleButton",
+            match = self._wait("StoryButton", "NoButton", "StartBattleButton", *TAPS, "OkBattleButton",
                                *CUTSCENE, timeout=4, taps=False)      # the screen is black between two levels
             if match is None or match.key in ("StoryButton", "NoButton", "StartBattleButton"):
                 return True
@@ -492,12 +489,7 @@ class Farmer:
                     return False
                 self._show("Counting crystals", "Going to the home screen", step=None)
                 continue
-            if match.key == "RematchButton":
-                self._open_battle = False
-                match = self._see("OkBattleButton")
-                if match is None:
-                    return True
-            elif match.key == "OkBattleButton" and self._open_battle:
+            if match.key == "OkBattleButton" and self._open_battle and not self._see("RematchButton"):
                 self._won()
             self._click(match.x, match.y)
             self._sleep(0.8)
@@ -629,14 +621,18 @@ class Farmer:
         """
         The number of OK and TAP screens changes (level up, missions, rewards), so the bot reacts
         to what it sees instead of counting.
+
+        The game also offers Rematch after a victory, next to OK: OK always goes first. After a
+        defeat, OK leads back to the same level and the main loop plays it again. Rematch is only
+        used when the game offers nothing else.
         """
         self._show("Results", "Collecting rewards", step=5)
         rematches = clicks = taps = 0
-        lost = False
-        last_seen = self.clock()
+        lost = None                     # not known until the first screen
+        last_seen, alone_since = self.clock(), None
         while clicks < 25:
             frame = self._look()
-            keys = ("YesButton", "RematchButton") + (TAPS if taps < 12 else ()) + ("OkBattleButton",) + LEVEL
+            keys = ("YesButton",) + (TAPS if taps < 12 else ()) + ("OkBattleButton",) + LEVEL + ("RematchButton",)
             match = self._see(*keys, frame=frame)
             if match is None:
                 if self.clock() - last_seen > 25:
@@ -645,39 +641,46 @@ class Farmer:
                 continue
             last_seen = self.clock()
 
-            if match.key == "RematchButton" and rematches < self.config["max_rematches"]:
+            if match.key == "RematchButton":
+                alone_since = alone_since or self.clock()
+                if self.clock() - alone_since < 4:      # OK may still be on its way
+                    self._sleep(0.4)
+                    continue
+                if rematches >= self.config["max_rematches"]:
+                    self.event("Lost too many times: this team may be too weak for the level", logging.WARNING)
+                    self._open_battle = False
+                    return False
                 rematches += 1
                 self._count("defeats")
-                self.event(f"Defeat, rematch {rematches} of {self.config['max_rematches']:.0f}")
+                self.event("Defeat, rematch")
                 if not (self._press(match) and self._fight()):
                     return False
                 self._show("Results", "Collecting rewards", step=5)
-                last_seen = self.clock()
+                lost, last_seen, alone_since = None, self.clock(), None
                 continue
-            if match.key == "RematchButton":        # no rematch left: leave with OK
-                match = self._see("OkBattleButton", frame=frame)
-                if match is None:
-                    return False
-                if not lost:
-                    lost, self._open_battle = True, False
-                    self._count("defeats")
-                    self.event("Lost again: this team may be too weak for the level", logging.WARNING)
+            alone_since = None
 
-            if match.key == "YesButton":
-                if not self._press(match):
-                    return False
-            elif match.key not in LEVEL:            # OK or TAP: the next screen may show the same one
+            if match.key in TAPS or match.key == "OkBattleButton":
                 match = self._settled(match)
                 if match is None:
                     continue
+                if lost is None:        # Rematch on the very first screen: probably a defeat
+                    lost = match.key == "OkBattleButton" and bool(self._see("RematchButton"))
                 clicks += 1
                 taps += match.key in TAPS
-                self._victory |= match.key == "OkBattleButton" and not lost     # OK without Rematch
-                self._click(match.x, match.y)
+                self._victory |= match.key == "OkBattleButton" and not lost
+                self._click(match.x, match.y)       # the next screen may show the same button
                 self._sleep(0.4)
                 continue
 
+            if match.key == "YesButton":            # "go to the next level?": only after a victory
+                lost = False
+                if not self._press(match):
+                    return False
             if lost:
+                self._open_battle = False
+                self._count("defeats")
+                self.event("Defeat, trying the level again")
                 return True
             self._won(began)
             return True
@@ -868,7 +871,8 @@ def crystal_text(s: dict) -> str:
     if s["crystals"] == "done":
         since = f", since {s['start']['time']}" if s["start"].get("late") else ""
         return f"{s['gain']:+,} ({s['start']['value']:,} to {s['end']['value']:,}{since})"
-    return {"off": "not counted, mark the counter in the capture tool",
+    return {"off": "not counted, the image of the + button is missing",
+            "not_found": "not counted, the counter was not found",
             "no_start": "not counted, start the bot from the home screen",
             "pending": "not counted yet",
             "unsure": "the number could not be read"}[s["crystals"]]

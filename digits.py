@@ -1,5 +1,5 @@
 """
-DBFarmer - reads a number on the screen, such as the Chrono Crystals counter.
+DBFarmer - reads the Chrono Crystals counter: dark digits with a white edge, on a light plate.
 Works without any OCR program: digits.npz holds a small model made by tools/train_digits.py.
 It would rather answer "not sure" than give a wrong number.
 https://github.com/Kaiokrr/DBFarmerV2
@@ -73,18 +73,12 @@ def classify(glyphs) -> np.ndarray:
 
 
 def _masks(gray):
-    """
-    Black and white versions of the area, as we do not know the color of the text:
-    (light text or not, picture). For each kind, the first one keeps the most ink.
-    """
-    low, high = np.percentile(gray, (2, 99))
-    if high - low < 30:
+    """Black and white versions of the area. The one that keeps the most ink comes first."""
+    low, high = np.percentile(gray, (1, 90))
+    if high - low < 60:
         return
-    otsu, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-    for level in sorted({int(otsu), *(int(low + (high - low) * p) for p in (0.45, 0.58, 0.70, 0.80, 0.88))}):
-        yield True, gray > level
-    for level in sorted((int(otsu), int(low + (high - low) * 0.30)), reverse=True):
-        yield False, gray <= level
+    for share in (0.60, 0.50, 0.42, 0.34, 0.26, 0.18):
+        yield gray <= low + (high - low) * share
 
 
 def _beside(stats, top, tall, start, end) -> bool:
@@ -127,34 +121,29 @@ def _line(mask):
 
 
 def read_number(bgr) -> Reading:
-    """The number written in a small picture."""
+    """The number written in a small picture, in dark digits on a light plate."""
     if bgr is None or min(bgr.shape[:2]) < 8:
         return NOTHING
     k = WORK_H / bgr.shape[0]
     big = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC if k > 1 else cv2.INTER_AREA)
     votes, best = defaultdict(float), {}
-    for channel in (cv2.cvtColor(big, cv2.COLOR_BGR2GRAY), big.max(axis=2), big.min(axis=2)):
-        most_ink = {}
-        for light, mask in _masks(channel):
-            if light not in most_ink:
-                most_ink[light] = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=4)[2]
+    for channel in (cv2.cvtColor(big, cv2.COLOR_BGR2GRAY), big.max(axis=2)):
+        most_ink = None
+        for mask in _masks(channel):
+            if most_ink is None:
+                most_ink = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=4)[2]
             row, others = _line(mask)
-            if not 1 <= len(row) <= 9:
+            if not 1 <= len(row) <= 7:
                 continue
             p = classify([s[4] for s in row])
             kind = p.argmax(axis=1)
-            # An icon caught at one end of the area is not part of the number
-            while len(row) > 1 and kind[0] == OTHER:
-                row, p, kind = row[1:], p[1:], kind[1:]
-            while len(row) > 1 and kind[-1] == OTHER:
-                row, p, kind = row[:-1], p[:-1], kind[:-1]
             if OTHER in kind:
                 continue
             tall = np.median([s[3] for s in row])
             start, end = row[0][0], row[-1][0] + row[-1][2]
             if any(x1 > start - 0.45 * tall and x0 < end + 0.45 * tall for x0, x1 in others):
                 continue                # something else is stuck to the number: part of it could be missing
-            if _beside(most_ink[light], np.median([s[1] for s in row]), tall, start, end):
+            if _beside(most_ink, np.median([s[1] for s in row]), tall, start, end):
                 continue                # a thin digit that this version of the picture has lost
             gaps = [b[0] - a[0] - a[2] for a, b in zip(row, row[1:])]
             if gaps and (max(gaps) > 0.75 * tall or min(gaps) < -0.35 * tall):
@@ -163,7 +152,7 @@ def read_number(bgr) -> Reading:
                 continue                # too close to the edge: there may be more digits outside
             value = "".join(str(d) for d in kind)
             if len(value) > 1 and value[0] == "0":
-                continue                # a round icon read as a zero
+                continue
             sure = float(p.max(axis=1).min())
             votes[value] += sure
             best[value] = max(best.get(value, 0), sure)
@@ -171,6 +160,6 @@ def read_number(bgr) -> Reading:
         return NOTHING
     value = max(votes, key=votes.get)
     share = votes[value] / sum(votes.values())
-    if value == "0" or any(len(v) > len(value) and value in v and best[v] > 0.5 for v in votes):
-        return Reading(int(value), min(0.5, best[value]))       # a round icon, or a longer number seen as well
+    if any(len(v) > len(value) and value in v and best[v] > 0.5 for v in votes):
+        return Reading(int(value), min(0.5, best[value]))       # a longer number was seen as well
     return Reading(int(value), best[value] * min(1.0, 0.25 + share) * (1.0 if votes[value] >= 1.5 else 0.7))

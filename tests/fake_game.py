@@ -13,8 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import APP_DIR, BUTTONS          # noqa: E402
 from vision import Rect, read_image          # noqa: E402
 
-COUNTER = (350, 22, 150, 44)        # x, y, w, h of the crystal counter on the home screen, 1080p
-
 RAW = {k: read_image(os.path.join(APP_DIR, "images", v[0])) for k, v in BUTTONS.items()}
 
 
@@ -41,7 +39,8 @@ def background(h, w, seed):
 
 class Game:
     """
-    levels: list of "battle", "cutscene", "defeat" (lost once), "freeze" (game stops moving)
+    levels: list of "battle", "cutscene", "defeat" (lost once), "defeat!" (same, with
+            Rematch as the only button), "freeze" (game stops moving)
     """
 
     def __init__(self, levels, screen=(1920, 1080), window=None, clock=None, scale=1.0, lose_clicks=0.0, taps=(1, 2),
@@ -97,8 +96,11 @@ class Game:
             "team":     [("LegendsPointer", 489, 541), ("ReadyButton", 287, 987), ("BackButton", 50, 1020)],
             "fight":    [("InCombatIndicator", 60, 60)],
             "banner":   [("FinishedPointer", 300, 300)],
-            "defeat":   [("RematchButton", 160, 950), ("OkBattleButton", 440, 950)],
-            "results":  [("TapArrow", 304, 1000)] if getattr(self, "queue", None) and self.queue[0] == "tap" else [("OkBattleButton", 304, 950)],
+            "defeat":   [("RematchButton", 160, 950), ("OkBattleButton", 440, 950)][:1 if self.level() == "defeat!" else 2],
+            "results":  [("TapArrow", 304, 1000)] if getattr(self, "queue", None) and self.queue[0] == "tap" else
+                        # The last screen of a victory offers a rematch too
+                        [("RematchButton", 160, 950), ("OkBattleButton", 440, 950)] if len(getattr(self, "queue", [])) == 1
+                        else [("OkBattleButton", 304, 950)],
             "replay":   prepare + [("NoButton", 170, 640), ("YesButton", 430, 640)],
             "slide":    [("SkipButton", 464, 70), ("StorySlide", 300, 70)],
             "skip?":    [("SkipButton", 464, 70), ("StorySlide", 300, 70), ("NoButton", 170, 640), ("YesButton", 430, 640)],
@@ -118,12 +120,7 @@ class Game:
             game[:] = 0
         items = self.items()
         if self.state == "home" and now >= self.ready_at and self.show_counter:
-            x, y, w, h = [int(v * H / 1080) for v in COUNTER]
-            game[y:y + h, x - h:x + w] = game[y:y + h, x - h:x + w] // 4
-            cv2.circle(game, (x - h // 2, y + h // 2), h // 3, (230, 120, 255), -1)
-            for color, thick in (((0, 0, 0), 5), ((255, 255, 255), 2)):
-                cv2.putText(game, f"{self.crystals:,}", (x + int(12 * H / 1080), y + int(h * .72)), cv2.FONT_HERSHEY_DUPLEX,
-                            0.9 * H / 1080, color, max(1, round(thick * H / 1080)), cv2.LINE_AA)
+            self.draw_counter(game)
         popup = self.state in ("replay", "skip?", "quit?")
         if self.state == "fight":
             if self.level() != "freeze" or self.thawed:
@@ -143,6 +140,24 @@ class Game:
                 cv2.rectangle(game, (int(gw * .05), int(H * .4)), (int(gw * .95), int(H * .65)), (235, 235, 235), -1)
         img[:, self.ox:self.ox + gw] = game
         return img
+
+    def draw_counter(self, game):
+        """The bar at the top of the home screen: black digits with a white edge, stuck to the +."""
+        k = self.k
+        x, y = 138 + 385.5, 792 - 723.5                 # as far from the Story button as in the game
+        bar = np.s_[int((y - 19) * k):int((y + 19) * k), int((x - 505) * k) + 5:int((x + 27) * k)]
+        game[bar] = game[bar] // 4 + 190
+        for px in (x, x - 171):                         # the energy has the same button
+            t = cv2.resize(RAW["CrystalPlus"], None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+            x0, y0 = round(px * k - t.shape[1] / 2), round(y * k - t.shape[0] / 2)
+            game[y0:y0 + t.shape[0], x0:x0 + t.shape[1]] = t
+        text, big = f"{self.crystals:,}" if isinstance(self.crystals, int) else self.crystals, 6
+        size = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, 0.6 * big, big)[0]
+        pic = np.full((22 * big, size[0] + 4 * big, 3), 255, np.uint8)
+        cv2.putText(pic, text, (2 * big, 18 * big), cv2.FONT_HERSHEY_DUPLEX, 0.6 * big, (0, 0, 0), 2 * big, cv2.LINE_AA)
+        pic = cv2.resize(pic, None, fx=k / big, fy=k / big, interpolation=cv2.INTER_AREA)
+        x0, y0 = round((x - 14) * k) - pic.shape[1], round((y - 11) * k)
+        game[y0:y0 + pic.shape[0], x0:x0 + pic.shape[1]] = pic
 
     # ── clicks ──
 
@@ -184,12 +199,18 @@ class Game:
             if len(self.selected) != 6: self.bad.append(("ready with", len(self.selected)))
             self.fight_time = 45 + self.rng.random() * 40
             self.thawed = False
-            self.lost = self.level() == "defeat"
+            self.lost = self.level() in ("defeat", "defeat!")
             self.go("fight", 2)
         elif s == "banner": self.go("defeat" if self.lost else "results", 1.5)
         elif s == "defeat" and key == "RematchButton":
             self.levels[self.i] = "battle"; self.lost = False; self.go("fight", 2)
-        elif s == "defeat": self.next_level(won=False)
+        elif s == "defeat":
+            self.levels[self.i] = "battle"
+            self.next_level(won=False)
+        elif s == "results" and key == "RematchButton":
+            self.bad.append("rematch after a victory")
+            self.lost = False
+            self.go("fight", 2)
         elif s == "results":
             self.queue.pop(0)
             self.ready_at = self.clock() + 0.8

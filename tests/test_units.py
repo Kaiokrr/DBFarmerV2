@@ -73,11 +73,11 @@ def test_lookalikes():
                 assert seen == ([] if hidden else [shown]), (shown, dim, seen)
 
 
-def counter(text, x=14, width=190):
-    img = (background(44, width, 3) // 4).astype(np.uint8)
-    for color, thick in (((0, 0, 0), 5), ((255, 255, 255), 2)):
-        cv2.putText(img, text, (x, 32), cv2.FONT_HERSHEY_DUPLEX, 0.9, color, thick, cv2.LINE_AA)
-    return img
+def counter(text, x=14, width=170):
+    img = np.full((40 * 4, width * 4, 3), 225, np.uint8)
+    for color, thick in (((255, 255, 255), 26), ((0, 0, 0), 12)):
+        cv2.putText(img, text, (x * 4, 30 * 4), cv2.FONT_HERSHEY_DUPLEX, 3.4, color, thick, cv2.LINE_AA)
+    return cv2.resize(img, (width, 40), interpolation=cv2.INTER_AREA)
 
 
 def test_numbers():
@@ -85,7 +85,7 @@ def test_numbers():
         read = read_number(counter(text))
         assert read.value == int(text.replace(",", "")) and read.sure >= SURE, (text, read)
     # Nothing to read, or a number cut by the edge: the bot must not be sure
-    for picture in (counter(""), counter("Kaio"), counter("12,340", x=-9), counter("12,340", width=90), counter("", width=9)):
+    for picture in (counter(""), counter("Kaio"), counter("12,340", x=-7), counter("12,340", width=90), counter("", width=9)):
         assert read_number(picture).sure < SURE, read_number(picture)
 
 

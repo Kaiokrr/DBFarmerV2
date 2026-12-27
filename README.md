@@ -36,13 +36,7 @@ When you click Stop, the overlay shows what the session did: story stages done, 
 
 <img src="docs/summary.png" alt="Session summary of DBFarmer" width="360">
 
-It can also tell you **how many Chrono Crystals you earned**. Show the bot where the counter is, once:
-
-1. Open the game on its home screen, then the capture tool (**2** in `start.bat`).
-2. Choose **Crystal counter** at the end of the list, click **Mark on screen** and drag a box around the number, without the icon.
-3. Check that the tool reads your number.
-
-Then start the bot from the home screen. After Stop, click **Count crystals**: the bot goes back to the home screen and compares. It skips the current cutscene if there is one, and never leaves a battle. If it cannot read a number for sure, it shows you both pictures instead of guessing.
+It also tells you **how many Chrono Crystals you earned**. Start the bot from the game's home screen, where it reads the counter. After Stop, click **Count crystals**: it goes back to the home screen and compares. It skips the current cutscene if there is one, and never leaves a battle. If it cannot read a number for sure, it shows you both pictures instead of guessing.
 
 ## Updates
 
@@ -72,13 +66,13 @@ Everything is in `config.json`.
 | `loop_delay` | `1.0` | Time between two looks at the screen during a battle, in seconds |
 | `anti_stuck_delay` | `60` | Seconds without any movement in a battle before the bot steps in. `0` turns it off |
 | `combat_timeout` | `600` | Longest battle, in seconds |
-| `max_rematches` | `2` | Rematches after a defeat before leaving the battle |
+| `max_rematches` | `2` | After a defeat, how many times to press Rematch when the game offers no OK button |
 | `search_area` | `center` | `center` looks only at the game in the middle of the window, `full` looks everywhere |
 | `overlay_enabled` | `true` | Shows the overlay |
 | `pause_key` | `F8` | Pause key, from `F1` to `F12` |
 | `check_updates` | `true` | Looks for an update when the program starts |
 | `log_level` | `INFO` | `DEBUG` prints every detection in the console |
-| `skip_position`, `team_slots`, `team_anchor`, `crystal_counter` | | Places on the screen. The capture tool writes them for you |
+| `skip_position`, `team_slots`, `team_anchor` | | Click positions on a 1920x1080 scale. The capture tool writes them for you |
 
 ## Problems
 
@@ -122,9 +116,9 @@ Everything is in `config.json`.
 
 To publish a version:
 
-1. Change `VERSION` in `common.py`, for example to `2.1.1`.
+1. Change `VERSION` in `common.py`, for example to `2.1.2`.
 2. If a file in `images/` changed, run `python tests/test_units.py manifest`.
-3. Once it is on `main`, create a release on GitHub with the tag `v2.1.1`. The tag and `VERSION` must be the same number, or the update is refused.
+3. Once it is on `main`, create a release on GitHub with the tag `v2.1.2`. The tag and `VERSION` must be the same number, or the update is refused.
 
 A draft or a pre-release is not offered to users.
 </details>

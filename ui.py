@@ -498,7 +498,8 @@ class Overlay:
         elif state == "no_start":
             text = "Start the bot from the game's home screen to count them"
         else:
-            text = "To count them, mark the counter once in the capture tool"
+            text = ("The counter was not found. Test Crystal + button in the capture tool" if state == "not_found"
+                    else "The image of the + button is missing. Capture it in the capture tool")
         self.sum_crystals.config(text=value, fg=color, font=font)
         self.sum_crystal_note.config(text=text)
         for old in self.sum_pictures.winfo_children():

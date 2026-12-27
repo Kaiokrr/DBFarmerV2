@@ -4,9 +4,9 @@ import copy
 import logging
 import sys
 
-from fake_game import COUNTER, Clock, Game
+from fake_game import Clock, Game
 from common import DEFAULT_CONFIG
-from vision import Rect, mark_counter
+from vision import Rect
 from bot import Farmer
 
 logging.getLogger("DBFarmer").setLevel(logging.CRITICAL)
@@ -47,24 +47,12 @@ def check(name, levels, expect=None, allow_bad=0, **options):
     return good
 
 
-def counter_marked_at(height=1080):
-    """The setting that the capture tool writes, for a screen of this height."""
-    game = Game([], screen=(height * 16 // 9, height))
-    bot = Farmer(copy.deepcopy(DEFAULT_CONFIG), window=game, grabber=game, mouse=game, clock=game.clock, sleep=game.clock.sleep)
-    game.clock.sleep(5)
-    frame = bot._look()
-    game.draw()
-    k = height / 1080
-    area = Rect(*(round(v) for v in (game.ox + COUNTER[0] * k, COUNTER[1] * k, COUNTER[2] * k, COUNTER[3] * k)))
-    return {"crystal_counter": mark_counter(area, bot._see("StoryButton", frame=frame), frame, bot._story_size())}
-
-
-def check_crystals(name, levels, want, marked=1080, count=True, before=None, stop_when=None, **options):
+def check_crystals(name, levels, want, count=True, before=None, stop_when=None, **options):
     """Plays, then presses "Count crystals". want: (state, gain)."""
     def stop(game, bot, t):
         if stop_when and stop_when(game):
             bot.stop()
-    game, bot, _ = play(levels, config=counter_marked_at(marked), on_frame=stop, **options)
+    game, bot, _ = play(levels, on_frame=stop, **options)
     first = bot.summary()
     active = first["active"]
     if before:
@@ -127,6 +115,8 @@ if __name__ == "__main__":
     run("many taps", ["battle", "battle"], taps=(3, 5), expect={"battles": 2, "recoveries": 0})
     run("no tap", ["battle", "battle"], taps=(0, 0), expect={"battles": 2, "recoveries": 0})
     run("defeat then rematch", ["defeat", "cutscene"], expect={"battles": 1, "defeats": 1, "recoveries": 0})
+    run("defeat with only a rematch button", ["defeat!", "cutscene"], expect={"battles": 1, "defeats": 1, "recoveries": 0})
+    run("victories offer a rematch", ["battle", "battle"], taps=(0, 0), expect={"battles": 2, "defeats": 0, "recoveries": 0})
     run("frozen battle", ["freeze", "cutscene"])
     run("window minimized", mix[:3], on_frame=minimize_once)
     run("emergency corner", mix[:2], on_sleep=corner_then_resume)
@@ -147,7 +137,7 @@ if __name__ == "__main__":
         game.show_counter = False
 
     crystals("crystals 1080p", mix[:3], ("done", 60))
-    crystals("crystals marked at 1080p, played at 1440p", mix[:2], ("done", 40), screen=(2560, 1440))
+    crystals("crystals 1440p", mix[:2], ("done", 40), screen=(2560, 1440))
     crystals("crystals in a small window", mix[:1], ("done", 20), window=Rect(500, 20, 1200, 960))
     crystals("crystals stopped on the results", mix[1:3], ("done", 20),
              stop_when=lambda g: g.state == "results" and len(g.queue) == 1)
@@ -159,6 +149,10 @@ if __name__ == "__main__":
     crystals("crystals not counted yet", mix[:1], ("pending", None), count=False)
     crystals("crystals started elsewhere", mix[:2], ("no_start", None), start="slide", count=False)
     crystals("crystals during a battle", mix[:1], ("pending", None), before=in_battle)
-    crystals("crystals not readable", mix[:1], ("unsure", None), before=no_counter)
+    def unreadable(game, bot):
+        game.crystals = "A?K"
+
+    crystals("crystals not readable", mix[:1], ("unsure", None), before=unreadable)
+    crystals("crystals hidden at the end", mix[:1], ("pending", None), before=no_counter)
     print(f"{sum(results)}/{len(results)} passed")
     sys.exit(0 if all(results) else 1)

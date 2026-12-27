@@ -15,7 +15,7 @@ import os
 import sys
 import tempfile
 
-VERSION     = "2.1.0"
+VERSION     = "2.1.1"
 AUTHOR      = "Kaiokrr"
 AUTHOR_URL  = "https://github.com/Kaiokrr"
 PROJECT_URL = "https://github.com/Kaiokrr/DBFarmerV2"
@@ -59,9 +59,6 @@ DEFAULT_CONFIG = {
     # Where legendspointer.png sits when the slots above are right. The bot finds it
     # on screen and places the slots around it. image_size ties it to one capture.
     "team_anchor": {"x": 1145, "y": 541, "image_size": [81, 29]},
-    # Where the number of Chrono Crystals is on the home screen, measured from the Story
-    # button. Written by the capture tool. null: the bot does not count them.
-    "crystal_counter": None,
 }
 
 logger = logging.getLogger("DBFarmer")
@@ -226,7 +223,7 @@ BUTTONS = {
     "OkBattleButton":    ("okbattle.png",        "OK",                   "Battle and results",
                           "The OK button on the results screen."),
     "RematchButton":     ("rematch.png",         "Rematch",              "Battle and results",
-                          "The Rematch button, shown only after a defeat."),
+                          "The Rematch button on the results screen."),
 
     "SkipButton":        ("skip.png",            "Skip",                 "Cutscenes",
                           "The Skip button during a cutscene."),
@@ -243,6 +240,9 @@ BUTTONS = {
                           "The game's HOME tab."),
     "QuitBattleButton":  ("quitbattle.png",      "Quit battle",          "Navigation",
                           "The Quit button that appears after pressing back during a battle."),
+
+    "CrystalPlus":       ("crystalplus.png",     "Crystal + button",     "Session summary",
+                          "The yellow + beside your Chrono Crystals, at the top right of the home screen. The bot reads the number next to it."),
 }
 
 LABELS = {key: spec[1] for key, spec in BUTTONS.items()}

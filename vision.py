@@ -230,30 +230,6 @@ def game_area(rect: Rect, mode: str = "center") -> Rect:
     return Rect(rect.left + (rect.width - wide) // 2, rect.top, wide, rect.height)
 
 
-def mark_counter(area: Rect, story: Match, frame, image_size) -> dict:
-    """Remembers where an area (absolute pixels) is, seen from the Story button."""
-    return {"dx": area.left - story.x, "dy": area.top - story.y, "w": area.width, "h": area.height,
-            "scale": round(story.scale, 4), "game_height": frame.h, "image_size": list(image_size)}
-
-
-def crop_counter(counter, story: Match, frame, image_size):
-    """The picture of the counter, on this screen. None if it was marked with another Story image."""
-    try:
-        if list(counter["image_size"]) != list(image_size):
-            return None
-        k = story.scale / counter["scale"]
-        exact = frame.h / counter["game_height"]        # more precise, when the window only changed size
-        k = exact if abs(exact / k - 1) < 0.06 else k
-        x = round(story.x - frame.left + counter["dx"] * k)
-        y = round(story.y - frame.top + counter["dy"] * k)
-        w, h = round(counter["w"] * k), round(counter["h"] * k)
-    except (KeyError, TypeError, ZeroDivisionError):
-        return None
-    if x < 0 or y < 0 or w < 8 or h < 8 or x + w > frame.w or y + h > frame.h:
-        return None
-    return frame.bgr[y:y + h, x:x + w].copy()
-
-
 # ─────────────────────────────────────────────────────────────
 #  FRAME
 # ─────────────────────────────────────────────────────────────
@@ -336,8 +312,11 @@ OPAQUE = {"StoryButton", "ContinueButton", "StartBattleButton", "LegendsPointer"
           "OkBattleButton", "RematchButton", "YesButton", "NoButton", "QuitBattleButton", "HomeButton"}
 MIN_BRIGHTNESS = 0.62
 
-# Round or see-through buttons: the artwork behind them changes, so only their center is kept.
+# Buttons that are not rectangles, or see-through: the artwork around them changes, so only
+# the part that never changes is compared. x0, y0, x1, y1 as shares of the image.
 CENTER = {
+    "StoryButton": (0.18, 0.26, 0.74, 0.92),
+    "HomeButton":  (0.18, 0.12, 0.86, 0.88),
     "BackButton": (0.16, 0.16, 0.84, 0.84),
     "TapArrow":   (0.32, 0.00, 0.68, 1.00),
     "SkipButton": (0.20, 0.08, 0.80, 0.92),
@@ -347,10 +326,15 @@ CENTER = {
 # Thresholds that differ from the "confidence" setting
 #   AUTO ON is yellow on orange, with very little contrast
 #   Back sits on changing artwork
-#   Rematch must not be guessed: the bot would replay a battle it has won
+#   Rematch must not be guessed: it tells a defeat from a victory
 OWN_THRESHOLD = {"InCombatIndicator": 0.62, "BackButton": 0.62, "RematchButton": 0.80}
 
 LADDER = (1.0, 0.94, 1.06, 0.88, 1.12)
+
+
+# The crystal counter on the home screen, in pixels of a 1080p screen
+STORY_TO_PLUS = (395, -738)          # from the Story button to the yellow + of the crystals
+NUMBER = (-88, -1.5, 12)             # beside the +: left and right from its edge, half of the height
 
 
 class Detector:
@@ -554,6 +538,35 @@ class Detector:
         match = Match(key, score, frame.left + x + w // 2, frame.top + y + h // 2, w, h, scale)
         logger.debug(f"[{key}] {score:.2f} at ({match.x},{match.y}) scale {scale:.2f}")
         return match, score, "found"
+
+    def counter(self, frame: Frame, story: Match):
+        """
+        (picture of the number of Chrono Crystals or None, score of the + button). There is a
+        second + for the energy: the Story button tells which one is right.
+        """
+        if "CrystalPlus" not in self.images:
+            return None, 0.0
+        k = story.scale * (self._captured_height("StoryButton") / REF_H)       # size of the game, 1 at 1080p
+        size = k * REF_H / self._captured_height("CrystalPlus")
+        cx = story.x - frame.left + STORY_TO_PLUS[0] * k
+        cy = story.y - frame.top + STORY_TO_PLUS[1] * k
+        found = max((self._refine("CrystalPlus", frame, size * step, cx, cy, reach=38 * k) for step in (0.95, 1.0, 1.05)),
+                    key=lambda f: f[0])
+        score, _, x, y, _, h = found
+        if score < 0.75:
+            return None, max(0.0, score)
+        x0, x1, half = (v * k for v in NUMBER)
+        x0, x1 = round(x + x0), round(x + x1)
+        y0, y1 = round(y + h / 2 - half), round(y + h / 2 + half)
+        if x0 < 0 or y0 < 0:
+            return None, score
+        picture = frame.bgr[y0:y1, x0:x1]
+        # The + touches the number: some room is needed to see where the last digit ends
+        return cv2.copyMakeBorder(picture, 0, 0, 0, max(1, (y1 - y0) // 2), cv2.BORDER_CONSTANT, value=(240, 240, 240)), score
+
+    def _captured_height(self, key: str) -> float:
+        height = self.meta.get(BUTTONS[key][0])
+        return height if isinstance(height, (int, float)) and height > 0 else REF_H
 
     def find(self, key: str, frame: Frame, threshold: float | None = None) -> Match | None:
         return self.probe(key, frame, threshold)[0]
